@@ -1,0 +1,53 @@
+{
+  "name": "ha-3d-floorplan",
+  "version": "1.0.0",
+  "description": "Zero-dependency 2D-to-3D warm-minimalist floorplan compiler, custom Lovelace card, and cross-agent skill for Home Assistant.",
+  "license": "MIT",
+  "homepage": "https://leidao.github.io/ha-3d-floorplan/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leidao/ha-3d-floorplan.git"
+  },
+  "bugs": {
+    "url": "https://github.com/leidao/ha-3d-floorplan/issues"
+  },
+  "keywords": [
+    "home-assistant",
+    "3d-floorplan",
+    "lovelace",
+    "lovelace-card",
+    "hacs",
+    "threejs",
+    "gltf",
+    "glb",
+    "agent-skill",
+    "smart-home"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "files": [
+    "dist",
+    "schemas",
+    "skills",
+    "LICENSE",
+    "README.md",
+    "hacs.json"
+  ],
+  "scripts": {
+    "build:card": "vite build --config vite.card.config.mjs",
+    "build:demo": "node scripts/build-demo.mjs",
+    "build": "npm run build:card && npm run build:demo",
+    "test": "node --test tests/unit/*.test.mjs",
+    "test:e2e": "playwright test",
+    "check:privacy": "node skills/ha-3d-floorplan/scripts/privacy-check.mjs"
+  },
+  "dependencies": {
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.56.1",
+    "vite": "7.3.8"
+  }
+}

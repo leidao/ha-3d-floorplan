@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/leidao/ha-3d-floorplan/main/skills/ha-3d-floorplan/assets/bindings.schema.json",
+  "title": "HA 3D Floorplan Entity Bindings Schema v1.0",
+  "description": "Maps declarative floorplan slots (light IDs, curtain IDs, room IDs, indoor sensors, and weather entity) to Home Assistant entity_id strings or fallback-protected binding objects.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "weather_entity": {
+      "type": ["string", "null"],
+      "pattern": "^weather\\.[a-z0-9_]+$",
+      "description": "Optional Home Assistant weather.* entity used for overcast/rain cloud daylight attenuation."
+    },
+    "lights": {
+      "type": "object",
+      "description": "Keyed by floorplan.json lights[].id.",
+      "additionalProperties": { "$ref": "#/$defs/entityOrFallback" }
+    },
+    "switches": {
+      "type": "object",
+      "description": "Optional auxiliary switch.* slots keyed by custom slot ID or room ID.",
+      "additionalProperties": { "$ref": "#/$defs/entityOrFallback" }
+    },
+    "climates": {
+      "type": "object",
+      "description": "Keyed by floorplan.json rooms[].id (e.g. 'living', 'bedroom_master').",
+      "additionalProperties": { "$ref": "#/$defs/entityOrFallback" }
+    },
+    "curtains": {
+      "type": "object",
+      "description": "Keyed by floorplan.json curtains[].id.",
+      "additionalProperties": { "$ref": "#/$defs/entityOrFallback" }
+    },
+    "sensors": {
+      "type": "object",
+      "description": "Optional indoor briefing bar sensors (unconfigured slots auto-hide with zero '--°C').",
+      "additionalProperties": { "$ref": "#/$defs/entityOrFallback" },
+      "properties": {
+        "temperature": { "$ref": "#/$defs/entityOrFallback" },
+        "humidity": { "$ref": "#/$defs/entityOrFallback" }
+      }
+    }
+  },
+  "$defs": {
+    "entityOrFallback": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+        },
+        {
+          "type": "object",
+          "required": ["entity"],
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "type": "string",
+              "pattern": "^[a-z0-9_]+\\.[a-z0-9_]+$"
+            },
+            "fallback": {
+              "type": "string",
+              "pattern": "^switch\\.[a-z0-9_]+$",
+              "description": "Optional physical wall-switch entity used when smart lamp is powered off (`unavailable`)."
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        }
+      ]
+    }
+  }
+}

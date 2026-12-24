@@ -1,0 +1,7 @@
+{
+  "name": "HA 3D Floorplan",
+  "filename": "ha-3d-home-card.js",
+  "render_readme": true,
+  "hide_default_branch": true,
+  "homeassistant": "2025.1.0"
+}

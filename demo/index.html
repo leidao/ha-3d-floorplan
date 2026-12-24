@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f5ece0'/%3E%3Cpath d='M7 16L16 8l9 8v9H7z' fill='%23c47d3e'/%3E%3C/svg%3E" />
+    <title>HA 3D Floorplan · 暖米白三维交互样板间</title>
+    <style>
+      :root {
+        --page-bg: #f3ece0;
+        --bar-bg: rgba(255, 252, 247, 0.9);
+        --border: rgba(124, 104, 80, 0.18);
+        --text: #2c3531;
+        --muted: #756c61;
+        --accent: #c47d3e;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: linear-gradient(180deg, #f7f1e7 0%, #ede3d3 100%);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+      }
+      .page-container {
+        max-width: 1060px;
+        margin: 0 auto;
+        padding: 14px 14px 28px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .demo-console {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px 16px;
+        padding: 10px 14px;
+        border-radius: 16px;
+        background: var(--bar-bg);
+        border: 1px solid var(--border);
+        backdrop-filter: blur(10px);
+        box-shadow: 0 4px 16px rgba(70, 54, 36, 0.05);
+      }
+      .console-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .console-tag {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--muted);
+        letter-spacing: 0.02em;
+      }
+      .seg-group {
+        display: inline-flex;
+        flex-wrap: wrap;
+        background: #efe8dc;
+        padding: 2px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        gap: 2px;
+      }
+      .seg-btn {
+        border: none;
+        background: transparent;
+        color: var(--muted);
+        padding: 5px 12px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+      .seg-btn[aria-pressed="true"] {
+        background: #fffdf9;
+        color: var(--text);
+        font-weight: 600;
+        box-shadow: 0 1px 4px rgba(50, 38, 24, 0.1);
+      }
+      .timeline-box {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 240px;
+        flex: 1;
+        max-width: 380px;
+      }
+      .time-readout {
+        font-size: 12.5px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        min-width: 44px;
+        color: var(--accent);
+      }
+      .solar-slider {
+        flex: 1;
+        accent-color: var(--accent);
+        cursor: pointer;
+      }
+      @media (max-width: 640px) {
+        .page-container {
+          padding: 8px 8px 20px;
+          gap: 8px;
+        }
+        .demo-console {
+          padding: 9px 11px;
+        }
+        .timeline-box {
+          max-width: 100%;
+          width: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page-container">
+      <header class="demo-console" data-testid="demo-console" aria-label="样板间演示控制台">
+        <div class="console-group">
+          <span class="console-tag">样板切换</span>
+          <div class="seg-group">
+            <button type="button" class="seg-btn" data-preset="sunny3br" aria-pressed="true">
+              晴居 · 三室两厅
+            </button>
+            <button type="button" class="seg-btn" data-preset="minimal2br" aria-pressed="false">
+              极简 · 两室 (仅2灯)
+            </button>
+            <button type="button" class="seg-btn" data-preset="blindtestA" aria-pressed="false">
+              实测 A · 82㎡ 两居 (墙控 fallback)
+            </button>
+            <button type="button" class="seg-btn" data-preset="blindtestB" aria-pressed="false">
+              实测 B · 120㎡ L厅三居 (飘窗+定制)
+            </button>
+          </div>
+        </div>
+
+        <div class="timeline-box">
+          <span class="console-tag">太阳时刻</span>
+          <input
+            type="range"
+            class="solar-slider"
+            data-testid="solar-slider"
+            min="0"
+            max="1439"
+            step="5"
+            value="750"
+            aria-label="00:00 至 24:00 太阳轨迹时间轴"
+          />
+          <span class="time-readout" data-testid="solar-time-label">12:30</span>
+        </div>
+
+        <div class="console-group">
+          <span class="console-tag">天气</span>
+          <div class="seg-group">
+            <button type="button" class="seg-btn" data-weather="sunny" aria-pressed="true">晴朗</button>
+            <button type="button" class="seg-btn" data-weather="cloudy" aria-pressed="false">阴云</button>
+          </div>
+          <button
+            type="button"
+            class="seg-btn"
+            data-testid="toggle-cove-fallback"
+            aria-pressed="false"
+            style="border: 1px solid var(--border); background: #f6efe3;"
+            title="模拟物理墙控关电导致智能灯带离线，验证自动无缝回退物理墙控供电开关"
+          >
+            模拟灯带墙控断电
+          </button>
+          <a
+            href="https://github.com/leidao/ha-3d-floorplan"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="seg-btn"
+            style="border: 1px solid var(--border); background: #fffdf9; text-decoration: none; color: var(--text);"
+            title="查看 ha-3d-floorplan GitHub 开源仓库、跨 Agent Skill 与 HACS 安装说明"
+          >
+            GitHub 开源仓 ↗
+          </a>
+        </div>
+      </header>
+
+      <main>
+        <ha-3d-home-card id="demo-card"></ha-3d-home-card>
+      </main>
+    </div>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

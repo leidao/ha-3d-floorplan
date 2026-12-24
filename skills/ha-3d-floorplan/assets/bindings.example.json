@@ -1,0 +1,28 @@
+{
+  "weather_entity": "weather.demo_home",
+  "sensors": {
+    "temperature": "sensor.demo_indoor_temp",
+    "humidity": "sensor.demo_indoor_humidity"
+  },
+  "lights": {
+    "light_living_main": {
+      "entity": "light.demo_living_ceiling",
+      "name": "客厅吸顶主灯"
+    },
+    "light_living_cove": {
+      "entity": "light.demo_living_cove",
+      "fallback": "switch.demo_living_cove_wall",
+      "name": "客餐厅暖光灯带"
+    },
+    "light_master_main": "light.demo_master_ceiling"
+  },
+  "climates": {
+    "living": {
+      "entity": "climate.demo_living_ac",
+      "name": "客厅空调"
+    }
+  },
+  "curtains": {
+    "curtain_living_balcony": "cover.demo_living_curtain"
+  }
+}

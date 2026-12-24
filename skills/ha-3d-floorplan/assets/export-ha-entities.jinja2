@@ -1,0 +1,45 @@
+{#
+  ha-3d-floorplan 零 Token 离线实体导出模板 (v1.1)
+  使用方法：
+    1. 打开 Home Assistant 网页 -> 左侧「开发者工具 (Developer Tools)」->「模板 (Template)」
+    2. 清空编辑器，将本文件全部内容粘贴进去
+    3. 复制右侧生成的 JSON 清单保存为 entities.local.json，运行 analyze-entities.mjs 自动去噪并配对
+  安全承诺：
+    - 仅导出受控设备与室内温湿度传感器的基础能力描述与脱敏同设备分组标识
+    - 自动排除 person / device_tracker / zone / camera / lock 及一切 GPS 经纬度、IP、MAC、Token 隐私
+#}
+{%- set ns = namespace(items=[]) -%}
+{%- set allowed_domains = ['light', 'switch', 'climate', 'cover', 'weather', 'event', 'button', 'update', 'number', 'select'] -%}
+{%- for s in states -%}
+  {%- set dom = s.domain -%}
+  {%- set dc = state_attr(s.entity_id, 'device_class') | default('', true) -%}
+  {%- set is_env_sensor = (dom == 'sensor' and dc in ['temperature', 'humidity', 'illuminance', 'pm25', 'carbon_dioxide']) -%}
+  {%- if dom in allowed_domains or is_env_sensor or s.entity_id == 'sun.sun' -%}
+    {%- set raw_dev = device_id(s.entity_id) | default('', true) -%}
+    {%- set availability = 'unavailable' if s.state == 'unavailable' else ('unknown' if s.state == 'unknown' else 'online') -%}
+    {%- set item = {
+      "entity_id": s.entity_id,
+      "domain": dom,
+      "name": s.name,
+      "area": area_name(s.entity_id) | default("", true),
+      "device_group": (raw_dev[:8] if raw_dev else ""),
+      "availability": availability,
+      "device_class": dc,
+      "supported_features": state_attr(s.entity_id, 'supported_features') | default(0, true),
+      "supported_color_modes": state_attr(s.entity_id, 'supported_color_modes') | default([], true),
+      "min_color_temp_kelvin": state_attr(s.entity_id, 'min_color_temp_kelvin') | default(none, true),
+      "max_color_temp_kelvin": state_attr(s.entity_id, 'max_color_temp_kelvin') | default(none, true),
+      "hvac_modes": state_attr(s.entity_id, 'hvac_modes') | default([], true),
+      "min_temp": state_attr(s.entity_id, 'min_temp') | default(none, true),
+      "max_temp": state_attr(s.entity_id, 'max_temp') | default(none, true),
+      "target_temp_step": state_attr(s.entity_id, 'target_temp_step') | default(none, true),
+      "unit": state_attr(s.entity_id, 'unit_of_measurement') | default("", true)
+    } -%}
+    {%- set ns.items = ns.items + [item] -%}
+  {%- endif -%}
+{%- endfor -%}
+{{ {
+  "schema": "ha-3d-floorplan-entities/1.1",
+  "count": ns.items | length,
+  "entities": ns.items
+} | to_json(pretty_print=true) }}

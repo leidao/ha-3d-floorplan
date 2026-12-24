@@ -1,0 +1,333 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/leidao/ha-3d-floorplan/main/schemas/floorplan.schema.json",
+  "title": "HA 3D Floorplan Schema v1.0",
+  "description": "Declarative 2D room-polygon floorplan definition (meters, X=East, Y=South) compiled deterministically into a warm-minimalist glTF 2.0 binary (.glb) with embedded ha3dHome runtime metadata.",
+  "type": "object",
+  "required": ["units", "rooms"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0",
+      "default": "1.0"
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "author": { "type": "string", "maxLength": 120 }
+      }
+    },
+    "units": {
+      "type": "string",
+      "enum": ["m"],
+      "description": "Plan coordinates must be in meters (m). X points East (right), Y points South (down)."
+    },
+    "north_deg": {
+      "type": "number",
+      "minimum": -180,
+      "maximum": 360,
+      "default": 0,
+      "description": "Clockwise degrees from plan top (-Y) to true geographic North."
+    },
+    "calibration": {
+      "type": "object",
+      "required": ["room", "edge", "length"],
+      "additionalProperties": false,
+      "description": "Optional uniform scale calibration using one known real-world room wall length in meters.",
+      "properties": {
+        "room": { "type": "string" },
+        "edge": { "type": "integer", "minimum": 0 },
+        "length": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional reference floorplan image overlay for 2D preview.svg verification.",
+      "properties": {
+        "image": { "type": "string" },
+        "calib": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Supports either metric bounding box {x, y, width, height} or pixel scale {image_px, origin_px, px_per_m}.",
+          "properties": {
+            "x": { "type": "number", "default": 0 },
+            "y": { "type": "number", "default": 0 },
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "image_px": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "number", "exclusiveMinimum": 0 }
+            },
+            "origin_px": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "number" }
+            },
+            "px_per_m": { "type": "number", "exclusiveMinimum": 0 },
+            "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.38 }
+          }
+        }
+      }
+    },
+    "wall": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "height": { "type": "number", "minimum": 1.8, "maximum": 6.0, "default": 2.8 },
+        "cut_height": { "type": "number", "minimum": 1.5, "maximum": 6.5, "default": 2.82 },
+        "exterior_thickness": { "type": "number", "minimum": 0.08, "maximum": 0.8, "default": 0.24 },
+        "interior_thickness": { "type": "number", "minimum": 0.05, "maximum": 0.6, "default": 0.12 },
+        "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "default": "#f6ecdf" },
+        "baseboard_height": { "type": "number", "minimum": 0, "maximum": 0.25, "default": 0.075 }
+      }
+    },
+    "rooms": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "type", "polygon"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,48}$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "type": {
+            "type": "string",
+            "enum": [
+              "living",
+              "dining",
+              "bedroom",
+              "study",
+              "kitchen",
+              "bath",
+              "balcony",
+              "bay",
+              "corridor",
+              "storage"
+            ]
+          },
+          "polygon": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 64,
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "number" }
+            }
+          },
+          "declared_area": { "type": "number", "exclusiveMinimum": 0 },
+          "floor_finish": {
+            "type": "string",
+            "enum": ["wood", "walnut_wood", "tile", "stone", "rug"]
+          },
+          "sill_height": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1.5,
+            "description": "Raised platform height (m) for bay windows (type='bay')."
+          }
+        }
+      }
+    },
+    "openings": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["type"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,48}$" },
+          "type": {
+            "type": "string",
+            "enum": ["door", "sliding", "open", "window", "bay_window", "french_window"]
+          },
+          "between": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "string" }
+          },
+          "room": { "type": "string" },
+          "edge": { "type": "integer", "minimum": 0 },
+          "offset": { "type": "number", "minimum": 0, "default": 0 },
+          "width": {
+            "oneOf": [
+              { "type": "number", "exclusiveMinimum": 0.1, "maximum": 15 },
+              { "type": "string", "const": "full" }
+            ]
+          },
+          "sill": { "type": "number", "minimum": 0, "maximum": 2.5 },
+          "height": { "type": "number", "exclusiveMinimum": 0.15, "maximum": 8.0 },
+          "swing": {
+            "type": "string",
+            "enum": ["left", "right", "in", "out", "in-left", "in-right", "out-left", "out-right"]
+          },
+          "swing_into": {
+            "type": "string",
+            "description": "Explicit target room id (must match between[0] or between[1], e.g. 'outside') that the door swings into."
+          },
+          "hinge_side": {
+            "type": "string",
+            "enum": ["W", "E", "N", "S", "start", "end"],
+            "description": "Explicit world cardinal side (W/E for horizontal walls, N/S for vertical walls) of the door hinge."
+          }
+        }
+      }
+    },
+    "furniture": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["preset", "room", "x", "y"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,48}$" },
+          "preset": {
+            "type": "string",
+            "enum": [
+              "sofa_3seat",
+              "sofa_l_shape",
+              "coffee_table",
+              "tv_cabinet",
+              "dining_table_4",
+              "dining_table_6",
+              "bed_double",
+              "bed_single",
+              "nightstand",
+              "wardrobe",
+              "desk",
+              "chair",
+              "kitchen_counter",
+              "fridge",
+              "washer",
+              "vanity",
+              "toilet",
+              "shower_glass",
+              "rug_rect",
+              "plant_potted",
+              "shoe_cabinet",
+              "entry_bench",
+              "sideboard_cabinet",
+              "tv_wall_cabinet",
+              "wardrobe_full",
+              "wardrobe_sliding",
+              "kitchen_l_counter",
+              "kitchen_u_counter",
+              "kitchen_wall_cabinet",
+              "kitchen_island",
+              "study_bookcase",
+              "bay_window_cushion",
+              "curtain_pelmet",
+              "ac_wall_unit",
+              "ac_floor_unit",
+              "washer_dryer_tower",
+              "water_heater_wall"
+            ]
+          },
+          "room": { "type": "string" },
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "rot_deg": { "type": "number", "default": 0 },
+          "width": { "type": "number", "exclusiveMinimum": 0.02, "maximum": 15 },
+          "depth": { "type": "number", "exclusiveMinimum": 0.02, "maximum": 15 },
+          "height": { "type": "number", "exclusiveMinimum": 0.02, "maximum": 15 },
+          "against": { "type": "string", "enum": ["N", "S", "E", "W"] },
+          "facing": { "type": "string", "enum": ["N", "S", "E", "W"] },
+          "mirror": { "type": "boolean", "default": false },
+          "elevation": { "type": "number", "minimum": 0, "maximum": 8 },
+          "elevation_m": { "type": "number", "minimum": 0, "maximum": 8 }
+        }
+      }
+    },
+    "lights": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "room", "kind", "position"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,48}$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "room": { "type": "string" },
+          "kind": { "type": "string", "enum": ["ceiling", "spot", "strip", "lamp"] },
+          "position": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": { "type": "number" }
+          },
+          "target": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": { "type": "number" }
+          },
+          "span": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": { "type": "number" },
+            "description": "Optional [x0, z0, x1, z1] bounds for strip/cove lights."
+          },
+          "kelvin": { "type": "number", "minimum": 1800, "maximum": 7500, "default": 3000 },
+          "intensity": { "type": "number", "minimum": 0.05, "maximum": 5.0, "default": 1.0 },
+          "range": { "type": "number", "minimum": 0.5, "maximum": 20.0, "default": 4.5 },
+          "angle": { "type": "number", "minimum": 0.15, "maximum": 1.5, "default": 0.75 },
+          "bounce": { "type": "number", "minimum": 0, "maximum": 2.0, "default": 0.85 }
+        }
+      }
+    },
+    "curtains": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "room", "start", "end"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,48}$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "room": { "type": "string" },
+          "window_id": { "type": "string" },
+          "start": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "number" }
+          },
+          "end": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "number" }
+          },
+          "bottom": { "type": "number", "minimum": 0, "maximum": 2.5, "default": 0.04 },
+          "top": { "type": "number", "minimum": 0.5, "maximum": 5.0, "default": 2.55 },
+          "mode": { "type": "string", "enum": ["double", "single"], "default": "double" },
+          "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$", "default": "#d7cfc2" },
+          "open_fraction": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.55 }
+        }
+      }
+    },
+    "ignore": {
+      "type": "array",
+      "default": [],
+      "items": { "type": "string" },
+      "description": "Warning suppression rules in 'CODE@path' or 'CODE' format."
+    }
+  }
+}
