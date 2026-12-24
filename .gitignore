@@ -1,0 +1,16 @@
+node_modules/
+dist/
+demo-dist/
+demo/public/models/
+demo/generated-manifest.json
+.tmp/
+tmp/
+coverage/
+test-results/
+playwright-report/
+*.local.*
+bindings.local.yaml
+bindings.local.json
+private/
+.DS_Store
+*.log
