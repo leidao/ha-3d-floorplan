@@ -26,11 +26,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run unit tests & privacy audit
-        run: npm test && npm run check:privacy
-
       - name: Build single-file ha-3d-home-card.js
         run: npm run build:card
+
+      - name: Run unit tests & privacy audit
+        run: npm test && npm run check:privacy
 
       - name: Publish GitHub Release with HACS single-file asset
         if: startsWith(github.ref, 'refs/tags/v')

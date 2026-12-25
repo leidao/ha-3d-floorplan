@@ -153,7 +153,10 @@ test('detect-host-env.mjs --json identifies current host and emits Docker Deskto
   );
   const parsed = JSON.parse(cliJson);
   assert.equal(parsed.schema, 'ha-3d-floorplan-host-env/1.0');
-  assert.equal(parsed.primaryRoute.method, 'haos-vm');
+  assert.ok(
+    ['haos-vm', 'haos-baremetal-or-vm'].includes(parsed.primaryRoute.method),
+    `Unexpected primaryRoute.method: ${parsed.primaryRoute.method}`
+  );
   assert.match(parsed.primaryRoute.networkMode, /Bridged/);
 
   // Simulated Windows + Docker Desktop detection

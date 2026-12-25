@@ -139,6 +139,9 @@ test('Privacy scanner catches JWTs, Bearer tokens, exact GPS coordinates, privat
 
 test('Blindtest #1 regression: privacy-check.mjs passes 0 errors & 0 warnings on packed ha-deploy/ containing real dist/ha-3d-home-card.js', () => {
   const realCardDist = path.join(repoRoot, 'dist/ha-3d-home-card.js');
+  if (!fs.existsSync(realCardDist)) {
+    execFileSync('npm', ['run', 'build:card'], { cwd: repoRoot, stdio: 'inherit' });
+  }
   assert.equal(fs.existsSync(realCardDist), true, 'dist/ha-3d-home-card.js must exist from build:card');
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ha3d-deploy-priv-'));
