@@ -6,6 +6,8 @@
 - 📦 **GitHub 开源仓库（支持 HACS Custom Repository）**：[`https://github.com/leidao/ha-3d-floorplan`](https://github.com/leidao/ha-3d-floorplan)
 - ⬇️ **单文件卡片 Release 直链（`ha-3d-home-card.js`）**：[`https://github.com/leidao/ha-3d-floorplan/releases/latest/download/ha-3d-home-card.js`](https://github.com/leidao/ha-3d-floorplan/releases/latest/download/ha-3d-home-card.js)
 
+![HA 3D Floorplan 暖米白三维交互样板间预览](https://raw.githubusercontent.com/leidao/ha-3d-floorplan/main/docs/assets/showroom-preview.png)
+
 ---
 
 ## 零门槛开始（任选一种）
