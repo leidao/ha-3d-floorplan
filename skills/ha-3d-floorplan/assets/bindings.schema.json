@@ -1,15 +1,33 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/leidao/ha-3d-floorplan/main/skills/ha-3d-floorplan/assets/bindings.schema.json",
-  "title": "HA 3D Floorplan Entity Bindings Schema v1.0",
-  "description": "Maps declarative floorplan slots (light IDs, curtain IDs, room IDs, indoor sensors, and weather entity) to Home Assistant entity_id strings or fallback-protected binding objects.",
+  "title": "HA 3D Floorplan Entity Bindings Schema v1.1",
+  "description": "Maps declarative floorplan slots (light IDs, curtain IDs, room IDs, indoor/room sensors, pragmatic scenes, optional energy meters, and weather entity) to Home Assistant entity_id strings or fallback-protected binding objects.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "theme": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "warm-ivory",
+        "midnight-gold",
+        "dusk-aurora",
+        "mint-fresh",
+        "obsidian-pro",
+        "glass-minimal"
+      ],
+      "description": "Optional visual theme ID (or 'auto' to follow Home Assistant dark mode)."
+    },
     "weather_entity": {
       "type": ["string", "null"],
       "pattern": "^weather\\.[a-z0-9_]+$",
-      "description": "Optional Home Assistant weather.* entity used for overcast/rain cloud daylight attenuation."
+      "description": "Optional Home Assistant weather.* entity used for overcast/rain cloud daylight attenuation and outdoor temp/humidity."
+    },
+    "weather": {
+      "type": ["string", "null"],
+      "pattern": "^weather\\.[a-z0-9_]+$",
+      "description": "Alias for weather_entity inside bindings."
     },
     "lights": {
       "type": "object",
@@ -33,11 +51,63 @@
     },
     "sensors": {
       "type": "object",
-      "description": "Optional indoor briefing bar sensors (unconfigured slots auto-hide with zero '--°C').",
+      "description": "Optional indoor briefing sensors (unconfigured slots auto-hide with zero '--°C').",
       "additionalProperties": { "$ref": "#/$defs/entityOrFallback" },
       "properties": {
         "temperature": { "$ref": "#/$defs/entityOrFallback" },
         "humidity": { "$ref": "#/$defs/entityOrFallback" }
+      }
+    },
+    "room_sensors": {
+      "type": "object",
+      "description": "Optional per-room temperature/humidity sensors keyed by rooms[].id.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "temperature": { "$ref": "#/$defs/entityOrFallback" },
+          "humidity": { "$ref": "#/$defs/entityOrFallback" }
+        }
+      }
+    },
+    "scenes": {
+      "type": ["array", "object"],
+      "description": "Optional pragmatic scene mappings to Home Assistant scene.* or script.* entities."
+    },
+    "energy": {
+      "type": "object",
+      "description": "Optional whole-home energy & per-device power monitoring configuration. Energy Tab renders ONLY when at least 1 valid entity is configured.",
+      "additionalProperties": false,
+      "properties": {
+        "total_power_w_entity": { "$ref": "#/$defs/entityOrFallback" },
+        "today_kwh_entity": { "$ref": "#/$defs/entityOrFallback" },
+        "month_kwh_entity": { "$ref": "#/$defs/entityOrFallback" },
+        "tariff": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "currency": { "type": "string", "minLength": 1, "maxLength": 8, "default": "¥" },
+            "mode": { "type": "string", "enum": ["flat", "tou"], "default": "flat" },
+            "flat_rate": { "type": "number", "minimum": 0, "maximum": 100 },
+            "peak_rate": { "type": "number", "minimum": 0, "maximum": 100 },
+            "valley_rate": { "type": "number", "minimum": 0, "maximum": 100 },
+            "peak_hours": { "type": "string", "maxLength": 32 }
+          }
+        },
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "room": { "type": "string", "maxLength": 64 },
+              "power_entity": { "$ref": "#/$defs/entityOrFallback" },
+              "kwh_entity": { "$ref": "#/$defs/entityOrFallback" }
+            }
+          }
+        }
       }
     }
   },

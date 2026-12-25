@@ -18,7 +18,154 @@ import {
 } from 'three';
 
 export const MAX_ROOMS = 32;
-const SKIP_OCCLUDER_RE = /glass|glazing|light|luminaire|blind|curtain|cove|shadow/i;
+
+// Strict whitelist of architectural structure & grounded furniture occluders for heightfield baking.
+// Explicitly excludes BuildingLuminaires, BuildingGlazing, BuildingWindows, CurtainPreviews, glass, lights, and ceiling trim.
+export const ALLOWED_OCCLUDER_GROUPS = new Set([
+  'BuildingFloors',
+  'BuildingWalls',
+  'BuildingBaseboards',
+  'BuildingDoors',
+  'BuildingFurniture'
+]);
+
+export const FORBIDDEN_OCCLUDER_GROUPS = new Set([
+  'BuildingLuminaires',
+  'BuildingWindows',
+  'BuildingGlazing',
+  'CurtainPreviews'
+]);
+
+export const ALLOWED_OCCLUDER_OH_KINDS = new Set([
+  'floor_wood',
+  'floor_walnut_wood',
+  'floor_tile',
+  'floor_stone',
+  'rug',
+  'wall',
+  'wall_cap',
+  'baseboard',
+  'door',
+  'walnut',
+  'oak',
+  'linen',
+  'linen_light',
+  'oatmeal',
+  'cabinet',
+  'ceramic',
+  'stone',
+  'terracotta',
+  'sage',
+  'foliage',
+  'metal',
+  'charcoal'
+]);
+
+const EXTERNAL_SKIP_KEYWORD_RE =
+  /glass|glazing|luminaire|lamp|bulb|strip|spotlight|downlight|sconce|pendant|chandelier|curtain|blind|pelmet|cove|ceiling|roof|shadow/i;
+
+const COLOR_TINT_ADJACENT_WORDS = new Set([
+  'wood',
+  'oak',
+  'walnut',
+  'linen',
+  'fabric',
+  'cotton',
+  'grey',
+  'gray',
+  'beige',
+  'stone',
+  'tile',
+  'marble',
+  'plank'
+]);
+
+function isExternalNonOccluderName(rawName) {
+  if (!rawName) return false;
+  const str = String(rawName);
+  if (EXTERNAL_SKIP_KEYWORD_RE.test(str)) return true;
+
+  // Tokenize CamelCase, snake_case, kebab-case, and trailing digits to detect standalone `light` / `light_fixture`
+  // without falsely skipping color-tint material names like `light_oak` or `furn_linen_light`
+  const tokens = str
+    .replace(/([a-z])([A-Z])/g, '$1_$2')
+    .replace(/([a-zA-Z])(\d)/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i] === 'light' || tokens[i] === 'lights') {
+      const prev = i > 0 ? tokens[i - 1] : '';
+      const next = i + 1 < tokens.length ? tokens[i + 1] : '';
+      if (!COLOR_TINT_ADJACENT_WORDS.has(prev) && !COLOR_TINT_ADJACENT_WORDS.has(next)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Determine whether a mesh is eligible to cast heightfield contact occlusion:
+ *   Layer 1 (compiled models with `ohKind`): exact `ohKind` whitelist (100% passes `furn_linen_light`, zero name guessing).
+ *   Layer 2 (external `.glb` without `ohKind`): full luminaire/glass/curtain name filter across mesh, ancestors & material.
+ */
+export function isHeightfieldOccluderMesh(obj, hasStandardGroups = true) {
+  if (!obj || !obj.isMesh || !obj.geometry || !obj.visible) return false;
+  const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+  if (mat?.transparent) return false;
+
+  let inAllowedGroup = false;
+  const ancestorNames = [];
+  let cur = obj;
+  while (cur) {
+    const nm = cur.name || '';
+    if (FORBIDDEN_OCCLUDER_GROUPS.has(nm)) return false;
+    if (ALLOWED_OCCLUDER_GROUPS.has(nm)) inAllowedGroup = true;
+    if (nm) ancestorNames.push(nm);
+    cur = cur.parent;
+  }
+
+  // Layer 1: Known `ohKind` from ha-3d-floorplan compiler -> strict ohKind whitelist without name regex guessing
+  const ohKind = mat?.userData?.ohKind || obj?.userData?.ohKind || null;
+  if (ohKind) {
+    const normalizedKind = String(ohKind).toLowerCase();
+    const isAllowedKind =
+      ALLOWED_OCCLUDER_OH_KINDS.has(normalizedKind) ||
+      normalizedKind.startsWith('floor_') ||
+      normalizedKind.startsWith('furn_');
+    if (!isAllowedKind) return false;
+    return hasStandardGroups ? inAllowedGroup : true;
+  }
+
+  // Layer 2: External .glb without `ohKind` -> filter mesh name, parent node names, and material name
+  const matName = String(mat?.name || '');
+  if (isExternalNonOccluderName(matName)) return false;
+  for (const nm of ancestorNames) {
+    if (isExternalNonOccluderName(nm)) return false;
+  }
+
+  if (hasStandardGroups) {
+    return inAllowedGroup;
+  }
+
+  return true;
+}
+
+/**
+ * Sample baked world height (in meters) at (worldX, worldZ) from a baked fieldInfo object.
+ */
+export function sampleBakedHeightAt(fieldInfo, worldX, worldZ) {
+  if (!fieldInfo?.texture?.image?.data) return 0;
+  const n = fieldInfo.resolution;
+  const u = (worldX - fieldInfo.boundsLower.x) / fieldInfo.boundsSize.x;
+  const v = (worldZ - fieldInfo.boundsLower.z) / fieldInfo.boundsSize.z;
+  const px = Math.min(n - 1, Math.max(0, Math.floor(u * n)));
+  const pz = Math.min(n - 1, Math.max(0, Math.floor(v * n)));
+  const rByte = fieldInfo.texture.image.data[(pz * n + px) * 4];
+  return (rByte / 255) * fieldInfo.maxHeight;
+}
 
 export function pointInPolyXZ(x, z, poly) {
   let inside = false;
@@ -81,13 +228,16 @@ export function bakeFieldDataTexture(root, metadata, resolution = 512) {
   const rgba = new Uint8Array(n * n * 4);
   const vertex = new Vector3();
 
+  let hasStandardGroups = false;
+  root.traverse((obj) => {
+    if (ALLOWED_OCCLUDER_GROUPS.has(obj.name) || FORBIDDEN_OCCLUDER_GROUPS.has(obj.name)) {
+      hasStandardGroups = true;
+    }
+  });
+
   root.updateMatrixWorld(true);
   root.traverse((obj) => {
-    if (!obj.isMesh || !obj.geometry || !obj.visible) return;
-    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-    const matName = String(mat?.name || obj.name || '');
-    if (mat?.transparent && matName !== 'exterior' && !/wall/i.test(matName)) return;
-    if (SKIP_OCCLUDER_RE.test(matName)) return;
+    if (!isHeightfieldOccluderMesh(obj, hasStandardGroups)) return;
 
     const pos = obj.geometry.attributes.position;
     const idx = obj.geometry.index;

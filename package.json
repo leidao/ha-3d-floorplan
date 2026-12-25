@@ -1,6 +1,6 @@
 {
   "name": "ha-3d-floorplan",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-dependency 2D-to-3D warm-minimalist floorplan compiler, custom Lovelace card, and cross-agent skill for Home Assistant.",
   "license": "MIT",
   "homepage": "https://leidao.github.io/ha-3d-floorplan/",

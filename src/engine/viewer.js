@@ -33,19 +33,24 @@ import { createSkyController } from './sky.js';
 import { bakeFieldDataTexture, createRoomLightingField, pointInPolyXZ } from './field-baker.js';
 import { createCurtainsController } from './curtains.js';
 import {
+  MAX_SHADER_FACADES,
   createWindowUniforms,
   createStripUniforms,
   attachFloorplanShader
 } from './shader.js';
+import { createMicroTexture } from './micro-texture.js';
 import { extractHa3dMetadata, validateRuntimeMetadata } from './metadata.js';
 
-const TOP_DIRECTION = new Vector3(0, 1, 0.132).normalize();
+const TOP_DIRECTION = new Vector3(0, 1, 0.115).normalize();
 const DEFAULT_AXON_THETA = -0.56;
 const DEFAULT_AXON_PHI = 0.88;
 const PHI_LIMITS = [0.16, 1.32];
 const MAX_ZOOM = 3.2;
 const FADE_DURATION_MS = 190;
 const CAMERA_TWEEN_MS = 220;
+const FACADE_TWEEN_MS = 180;
+const SMART_CUTAWAY_LOW_Y = 0.42;
+const SMART_CUTAWAY_DOT_THRESHOLD = 0.15;
 
 const WARM_2600K = new Color(0xffbb78);
 const COOL_6500K = new Color(0xd0e3ff);
@@ -81,11 +86,11 @@ export async function createFloorplanViewer({
   sidecarMetadata = null,
   bindings = {},
   initialStates = {},
-  initialCamera = 'axon',
+  initialCamera = 'top',
   lowPower = false,
   motionEnabled = true,
   crossRoomFactor = 0.11,
-  wallStyle = { color: '#f6ecdf', opacity: 0.56 },
+  wallStyle = { color: '#f4eee3', opacity: 0.56, capColor: '#b7b0a1' },
   hassConfig = null,
   materialEnhancer = null,
   onFrame = null,
@@ -105,7 +110,9 @@ export async function createFloorplanViewer({
   }
 
   let destroyed = false;
+  let active = true;
   let paused = false;
+  let pendingResize = false;
   let contextLost = false;
   let rafId = 0;
   let totalFramesRendered = 0;
@@ -148,19 +155,25 @@ export async function createFloorplanViewer({
 
   let fieldInfo = null;
   let roomField = null;
+  let microTexture = null;
   let curtainsCtrl = null;
   let skyCtrl = null;
   let windowUniforms = null;
   let stripUniforms = null;
   let uCutY = { value: 2.85 };
+  const uFacadeTop = { value: new Float32Array(MAX_SHADER_FACADES).fill(2.85) };
+  const uHasFacadeAttr = { value: false };
+  const uWallCapColor = { value: new Color(wallStyle?.capColor || '#b7b0a1') };
+  const facadeTargetTops = new Float32Array(MAX_SHADER_FACADES).fill(2.85);
+  let facadeTween = null;
 
   const spotEntries = [];
   const stripEntries = [];
   const wallMaterials = new Set();
-  let wallMode = 'solid';
+  let wallMode = 'smart'; // 'smart' | 'full' | 'transparent'
 
-  // Camera state
-  let cameraMode = initialCamera === 'top' ? 'top' : 'axon';
+  // Camera state (default to 'top' clean plan overview)
+  let cameraMode = initialCamera === 'axon' ? 'axon' : 'top';
   const spherical = new Spherical(1, DEFAULT_AXON_PHI, DEFAULT_AXON_THETA);
   if (cameraMode === 'top') {
     spherical.setFromVector3(TOP_DIRECTION);
@@ -258,6 +271,8 @@ export async function createFloorplanViewer({
   uCutY.value = Number.isFinite(metadata?.cutHeight)
     ? metadata.cutHeight
     : Math.max(2.6, modelBox.max.y + 0.05);
+  uFacadeTop.value.fill(uCutY.value);
+  facadeTargetTops.fill(uCutY.value);
 
   skyCtrl = createSkyController({
     ambient: ambientLight,
@@ -331,12 +346,35 @@ export async function createFloorplanViewer({
       materialEnhancer({ root: modelRoot, scene, Color, Group, Mesh, BufferGeometry, MeshStandardMaterial });
     }
 
-    // 4. Bake 512x512 RGBA heightfield (R) + room ID (G) DataTexture & 128x128 soft light pool
+    // 4. Detect exterior `_facade` vertex attribute & guard any mixed meshes without `_facade`
+    let detectedFacadeAttr = false;
+    modelRoot.traverse((obj) => {
+      if (obj.isMesh && obj.geometry?.attributes?._facade) {
+        detectedFacadeAttr = true;
+      }
+    });
+    if (detectedFacadeAttr && Array.isArray(metadata.facades) && metadata.facades.length > 0) {
+      uHasFacadeAttr.value = true;
+      // Ensure dynamically generated meshes (like pleated curtains) without `_facade` default to -1.0 instead of WebGL's 0.0!
+      modelRoot.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry || obj.geometry.attributes._facade) return;
+        const count = obj.geometry.attributes.position?.count || 0;
+        if (count > 0) {
+          const fillNeg1 = new Float32Array(count).fill(-1);
+          obj.geometry.setAttribute('_facade', new Float32BufferAttribute(fillNeg1, 1));
+        }
+      });
+    } else {
+      uHasFacadeAttr.value = false;
+    }
+
+    // 5. Bake 512x512 RGBA heightfield (R) + room ID (G) DataTexture & 128x128 soft light pool
     fieldInfo = bakeFieldDataTexture(modelRoot, metadata, 512);
     roomField = createRoomLightingField(fieldInfo, metadata, spotEntries, stripEntries);
     windowUniforms = createWindowUniforms(metadata.windows || []);
     stripUniforms = createStripUniforms(stripEntries);
     const spotRooms = Int32Array.from(spotEntries.map((s) => s.roomIndex || 0));
+    microTexture = createMicroTexture();
 
     const shaderCtx = {
       lowPower,
@@ -347,6 +385,10 @@ export async function createFloorplanViewer({
       stripUniforms,
       spotRooms,
       uCutY,
+      uFacadeTop,
+      uHasFacadeAttr,
+      uWallCapColor,
+      microTexture,
       crossRoomFactor
     };
 
@@ -578,15 +620,16 @@ export async function createFloorplanViewer({
   }
 
   function updateProjection() {
-    if (!modelBox || !viewWidth || !viewHeight) return;
+    if (!modelBox || viewWidth < 2 || viewHeight < 2) return;
     const aspect = viewWidth / viewHeight;
-    const reference = 1.078 * Math.max(modelSize.x / aspect, modelSize.y * TOP_DIRECTION.z + modelSize.z * TOP_DIRECTION.y);
+    // Stable locked framing scale across top <-> axon rotation so stage scale never jumps!
+    const topFit = 1.15 * Math.max(modelSize.x / aspect, modelSize.y * TOP_DIRECTION.z + modelSize.z * TOP_DIRECTION.y);
     const c = Math.abs(Math.cos(spherical.theta));
     const s = Math.abs(Math.sin(spherical.theta));
     const projW = c * modelSize.x + s * modelSize.z;
     const projH = (s * modelSize.x + c * modelSize.z) * Math.cos(spherical.phi) + modelSize.y * Math.sin(spherical.phi);
-    const span = 0.5 * Math.max(reference, 1.012 * Math.max(projW / aspect, projH));
-    if (!(span > 0)) return;
+    const span = 0.5 * Math.max(topFit, 1.06 * Math.max(projW / aspect, projH));
+    if (!(span > 0) || !Number.isFinite(span)) return;
 
     const half = 1 / zoomScale;
     camera.left = (panX - half) * span * aspect;
@@ -596,8 +639,63 @@ export async function createFloorplanViewer({
     camera.updateProjectionMatrix();
   }
 
+  function updateFacadeTargets(animate = true) {
+    if (!uHasFacadeAttr.value || !Array.isArray(metadata?.facades) || metadata.facades.length === 0) {
+      return false;
+    }
+    const baseTop = uCutY.value;
+    const facades = metadata.facades;
+    const useCutaway = cameraMode === 'axon' && wallMode === 'smart';
+
+    let camNx = 0;
+    let camNz = 1;
+    if (useCutaway) {
+      const dx = camera.position.x - modelCenter.x;
+      const dz = camera.position.z - modelCenter.z;
+      const len = Math.hypot(dx, dz);
+      if (len > 1e-4) {
+        camNx = dx / len;
+        camNz = dz / len;
+      }
+    }
+
+    let anyDiff = false;
+    for (let i = 0; i < MAX_SHADER_FACADES; i++) {
+      let target = baseTop;
+      if (useCutaway && i < facades.length) {
+        const out = facades[i].outward;
+        const dot = out[0] * camNx + out[1] * camNz;
+        if (dot > SMART_CUTAWAY_DOT_THRESHOLD) {
+          target = SMART_CUTAWAY_LOW_Y;
+        }
+      }
+      facadeTargetTops[i] = target;
+      if (Math.abs(uFacadeTop.value[i] - target) > 1e-3) {
+        anyDiff = true;
+      }
+    }
+
+    if (!anyDiff) {
+      facadeTween = null;
+      return false;
+    }
+
+    if (animate && motionEnabled && active && !paused) {
+      facadeTween = {
+        startedAt: performance.now(),
+        from: Float32Array.from(uFacadeTop.value),
+        to: Float32Array.from(facadeTargetTops)
+      };
+    } else {
+      facadeTween = null;
+      uFacadeTop.value.set(facadeTargetTops);
+      curtainsCtrl?.syncFacadeCutaway(uFacadeTop.value);
+    }
+    return true;
+  }
+
   const camDir = new Vector3();
-  function syncCameraTransform() {
+  function syncCameraTransform(animateFacades = true) {
     if (cameraMode === 'top' && !cameraTween) {
       camDir.copy(TOP_DIRECTION);
     } else {
@@ -608,16 +706,21 @@ export async function createFloorplanViewer({
     camera.lookAt(modelCenter);
     camera.updateMatrixWorld();
     updateProjection();
+    updateFacadeTargets(animateFacades);
   }
 
-  function handleResize() {
-    if (destroyed || contextLost) return;
-    const w = host.clientWidth || 640;
-    const h = host.clientHeight || 480;
-    if (!w || !h) return;
+  function handleResize(renderAsync = true) {
+    if (destroyed || contextLost) return false;
+    const w = host.clientWidth;
+    const h = host.clientHeight;
+    if (!active || paused || w < 2 || h < 2) {
+      pendingResize = true;
+      return false;
+    }
+    pendingResize = false;
     viewWidth = w;
     viewHeight = h;
-    const maxPixels = lowPower ? 1400000 : 2600000;
+    const maxPixels = lowPower ? 1400000 : 2800000;
     const dpr = Math.min(
       window.devicePixelRatio || 1,
       lowPower ? 1.25 : w <= 540 ? 2.4 : 2.0,
@@ -625,8 +728,11 @@ export async function createFloorplanViewer({
     );
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
-    syncCameraTransform();
-    requestRender();
+    syncCameraTransform(false);
+    if (renderAsync) {
+      requestRender();
+    }
+    return true;
   }
 
   function tickAnimations(now) {
@@ -642,7 +748,21 @@ export async function createFloorplanViewer({
       } else {
         keepAnimating = true;
       }
-      syncCameraTransform();
+      syncCameraTransform(true);
+    }
+
+    if (facadeTween) {
+      const t = Math.min(1, Math.max(0, (now - facadeTween.startedAt) / FACADE_TWEEN_MS));
+      const ease = t * t * (3 - 2 * t);
+      for (let i = 0; i < MAX_SHADER_FACADES; i++) {
+        uFacadeTop.value[i] = facadeTween.from[i] + (facadeTween.to[i] - facadeTween.from[i]) * ease;
+      }
+      curtainsCtrl?.syncFacadeCutaway(uFacadeTop.value);
+      if (t >= 1) {
+        facadeTween = null;
+      } else {
+        keepAnimating = true;
+      }
     }
 
     if (activeLightFade) {
@@ -674,7 +794,7 @@ export async function createFloorplanViewer({
   const projTmp = new Vector3();
   function renderFrame(now = performance.now()) {
     rafId = 0;
-    if (destroyed || paused || contextLost) return;
+    if (destroyed || !active || paused || contextLost) return;
 
     const more = tickAnimations(now);
     renderer.render(scene, camera);
@@ -686,6 +806,8 @@ export async function createFloorplanViewer({
         return {
           id: r.id,
           name: r.name,
+          type: r.type,
+          area: r.area,
           x: ((projTmp.x + 1) * viewWidth) / 2,
           y: ((1 - projTmp.y) * viewHeight) / 2,
           visible: Math.abs(projTmp.x) <= 1 && Math.abs(projTmp.y) <= 1
@@ -700,7 +822,7 @@ export async function createFloorplanViewer({
   }
 
   function requestRender() {
-    if (rafId || destroyed || paused || contextLost) return;
+    if (rafId || destroyed || !active || paused || contextLost) return;
     rafId = requestAnimationFrame(renderFrame);
   }
 
@@ -909,6 +1031,7 @@ export async function createFloorplanViewer({
     contextLost = false;
     if (fieldInfo?.texture) fieldInfo.texture.needsUpdate = true;
     if (roomField?.glowTexture) roomField.glowTexture.needsUpdate = true;
+    if (microTexture) microTexture.needsUpdate = true;
     modelRoot?.traverse((obj) => {
       if (obj.isMesh && obj.material) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -950,14 +1073,13 @@ export async function createFloorplanViewer({
     const targetSpherical = new Spherical();
     if (mode === 'top') {
       targetSpherical.setFromVector3(TOP_DIRECTION);
-      zoomScale = 1;
       panX = 0;
       panY = 0;
     } else {
       targetSpherical.set(1, DEFAULT_AXON_PHI, DEFAULT_AXON_THETA);
     }
 
-    if (animate && motionEnabled && prevMode !== mode) {
+    if (animate && motionEnabled && active && !paused && prevMode !== mode) {
       cameraTween = {
         startedAt: performance.now(),
         fromTheta: spherical.theta,
@@ -969,20 +1091,34 @@ export async function createFloorplanViewer({
       cameraTween = null;
       spherical.copy(targetSpherical);
     }
-    syncCameraTransform();
+    syncCameraTransform(animate && motionEnabled && active && !paused);
     requestRender();
   }
 
   function setWalls(mode) {
-    if (!['solid', 'transparent'].includes(mode) || destroyed) return;
-    wallMode = mode;
-    const transparent = mode === 'transparent';
+    if (destroyed) return;
+    const normalized = mode === 'solid' ? 'full' : mode;
+    if (!['smart', 'full', 'transparent'].includes(normalized)) return;
+    wallMode = normalized;
+    const transparent = normalized === 'transparent';
     const targetOpacity = Math.max(0.2, Math.min(0.9, wallStyle?.opacity ?? 0.52));
     for (const mat of wallMaterials) {
       mat.transparent = transparent;
       mat.opacity = transparent ? targetOpacity : 1.0;
       mat.depthWrite = !transparent;
       mat.needsUpdate = true;
+    }
+    updateFacadeTargets(true);
+    requestRender();
+  }
+
+  function setThemeVisuals(themeSpec = {}) {
+    if (destroyed) return;
+    if (themeSpec.wallCapHex) {
+      uWallCapColor.value.set(themeSpec.wallCapHex);
+    }
+    if (Number.isFinite(themeSpec.exposure)) {
+      renderer.toneMappingExposure = themeSpec.exposure;
     }
     requestRender();
   }
@@ -1002,14 +1138,63 @@ export async function createFloorplanViewer({
     updateStates(latestStates, latestCoverOverrides, latestWeatherId, customTimeMs);
   }
 
+  /**
+   * Keep-alive 3-Tab lifecycle switch:
+   * - setActive(false): stops rAF immediately, settles in-flight transitions, prevents 0x0 NaN camera matrices.
+   * - setActive(true): recalibrates size and synchronously renders a fresh frame with zero flicker & zero network re-fetch.
+   */
+  function setActive(nextActive) {
+    const target = Boolean(nextActive);
+    if (active === target) {
+      if (target && pendingResize) {
+        handleResize(false);
+        renderFrame(performance.now());
+      }
+      return;
+    }
+    active = target;
+    if (!active) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (cameraTween) {
+        spherical.theta = cameraTween.toTheta;
+        spherical.phi = cameraTween.toPhi;
+        cameraTween = null;
+      }
+      if (facadeTween) {
+        uFacadeTop.value.set(facadeTargetTops);
+        curtainsCtrl?.syncFacadeCutaway(uFacadeTop.value);
+        facadeTween = null;
+      }
+      if (activeLightFade) {
+        const finalStates = activeLightFade.finalStates;
+        activeLightFade = null;
+        applyInstantLightStates(finalStates);
+      }
+    } else if (!destroyed && !paused && !contextLost) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      handleResize(false);
+      renderFrame(performance.now());
+    }
+  }
+
   function setPaused(nextPaused) {
-    if (paused === nextPaused) return;
-    paused = Boolean(nextPaused);
-    if (paused && rafId) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-    } else if (!paused) {
-      handleResize();
+    const target = Boolean(nextPaused);
+    if (paused === target) return;
+    paused = target;
+    if (paused) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    } else if (active) {
+      handleResize(false);
+      renderFrame(performance.now());
     }
   }
 
@@ -1026,11 +1211,20 @@ export async function createFloorplanViewer({
   function debug() {
     return {
       degraded: degradedMode,
+      active,
+      paused,
       contextLost,
       rafPending: rafId !== 0,
       totalFramesRendered,
       cameraMode,
       wallMode,
+      hasFacadeAttr: uHasFacadeAttr.value,
+      facades: (metadata?.facades || []).map((f, i) => ({
+        id: f.id,
+        outward: f.outward,
+        top: Number(uFacadeTop.value[i].toFixed(3)),
+        targetTop: Number(facadeTargetTops[i].toFixed(3))
+      })),
       camera: camera.position.toArray(),
       target: modelCenter.toArray(),
       zoom: zoomScale,
@@ -1066,15 +1260,18 @@ export async function createFloorplanViewer({
     curtainsCtrl?.dispose();
     fieldInfo?.texture?.dispose();
     roomField?.dispose();
+    microTexture?.dispose();
+    microTexture = null;
     if (modelRoot) disposeObject3D(modelRoot);
     canvas.remove();
+    renderer.renderLists?.dispose?.();
     renderer.dispose();
   }
 
   // Initial sizing, state sync, and synchronous first frame render for < 3s instant paint
-  handleResize();
+  handleResize(false);
   setCamera(cameraMode, false);
-  setWalls('solid');
+  setWalls('smart');
   updateStates(initialStates, latestCoverOverrides, latestWeatherId, customTimeMs);
   if (rafId) {
     cancelAnimationFrame(rafId);
@@ -1092,8 +1289,11 @@ export async function createFloorplanViewer({
     getCameraMode: () => cameraMode,
     setWalls,
     getWallMode: () => wallMode,
+    setThemeVisuals,
     zoomBy,
     resetZoom,
+    setActive,
+    isActive: () => active,
     setPaused,
     simulateContextLoss,
     requestRender,

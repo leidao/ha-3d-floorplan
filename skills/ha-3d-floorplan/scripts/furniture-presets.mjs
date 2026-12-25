@@ -17,17 +17,27 @@
  */
 export class MeshAccumulator {
   constructor() {
-    /** @type {Map<string, { positions: number[], normals: number[], indices: number[] }>} */
+    /** @type {Map<string, { positions: number[], normals: number[], facades: number[], indices: number[] }>} */
     this.buckets = new Map();
+    /** @type {number} Exterior facade index (0..15) or -1 for interior/floor/furniture */
+    this.currentFacade = -1;
   }
 
   bucket(materialKey) {
     let b = this.buckets.get(materialKey);
     if (!b) {
-      b = { positions: [], normals: [], indices: [] };
+      b = { positions: [], normals: [], facades: [], indices: [] };
       this.buckets.set(materialKey, b);
     }
     return b;
+  }
+
+  /** Push a single vertex with currentFacade tag. */
+  pushVertex(materialKey, px, py, pz, nx, ny, nz, facadeOverride = undefined) {
+    const b = this.bucket(materialKey);
+    b.positions.push(px, py, pz);
+    b.normals.push(nx, ny, nz);
+    b.facades.push(facadeOverride !== undefined ? facadeOverride : this.currentFacade);
   }
 
   /** Add an axis-aligned box in local space, then transform by placement matrix. */
@@ -59,6 +69,7 @@ export class MeshAccumulator {
         const tp = transformPoint([cx + vx, cy + vy, cz + vz], transform);
         b.positions.push(tp[0], tp[1], tp[2]);
         b.normals.push(tn[0], tn[1], tn[2]);
+        b.facades.push(this.currentFacade);
       }
       if (mirrored) {
         b.indices.push(base, base + 2, base + 1, base, base + 3, base + 2);
@@ -88,6 +99,7 @@ export class MeshAccumulator {
       const pTop = transformPoint([cx + rTop * ca, y1, cz + rTop * sa], transform);
       b.positions.push(pBot[0], pBot[1], pBot[2], pTop[0], pTop[1], pTop[2]);
       b.normals.push(tn[0], tn[1], tn[2], tn[0], tn[1], tn[2]);
+      b.facades.push(this.currentFacade, this.currentFacade);
     }
     for (let i = 0; i < segs; i++) {
       const k = sideBase + i * 2;
@@ -105,11 +117,13 @@ export class MeshAccumulator {
       const cTop = transformPoint([cx, y1, cz], transform);
       b.positions.push(cTop[0], cTop[1], cTop[2]);
       b.normals.push(nUp[0], nUp[1], nUp[2]);
+      b.facades.push(this.currentFacade);
       for (let i = 0; i <= segs; i++) {
         const a = (i / segs) * tau;
         const p = transformPoint([cx + rTop * Math.cos(a), y1, cz + rTop * Math.sin(a)], transform);
         b.positions.push(p[0], p[1], p[2]);
         b.normals.push(nUp[0], nUp[1], nUp[2]);
+        b.facades.push(this.currentFacade);
       }
       for (let i = 0; i < segs; i++) {
         if (mirrored) {
@@ -127,11 +141,13 @@ export class MeshAccumulator {
       const cBot = transformPoint([cx, y0, cz], transform);
       b.positions.push(cBot[0], cBot[1], cBot[2]);
       b.normals.push(nDown[0], nDown[1], nDown[2]);
+      b.facades.push(this.currentFacade);
       for (let i = 0; i <= segs; i++) {
         const a = (i / segs) * tau;
         const p = transformPoint([cx + rBottom * Math.cos(a), y0, cz + rBottom * Math.sin(a)], transform);
         b.positions.push(p[0], p[1], p[2]);
         b.normals.push(nDown[0], nDown[1], nDown[2]);
+        b.facades.push(this.currentFacade);
       }
       for (let i = 0; i < segs; i++) {
         if (mirrored) {
@@ -168,6 +184,7 @@ export class MeshAccumulator {
     for (const pt of [tp0, tp1, tp2, tp3]) {
       b.positions.push(pt[0], pt[1], pt[2]);
       b.normals.push(nx, ny, nz);
+      b.facades.push(this.currentFacade);
     }
     b.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
 
@@ -176,6 +193,7 @@ export class MeshAccumulator {
       for (const pt of [tp0, tp3, tp2, tp1]) {
         b.positions.push(pt[0], pt[1], pt[2]);
         b.normals.push(-nx, -ny, -nz);
+        b.facades.push(this.currentFacade);
       }
       b.indices.push(rBase, rBase + 1, rBase + 2, rBase, rBase + 2, rBase + 3);
     }
@@ -596,9 +614,9 @@ export function buildFurniturePreset(acc, item) {
     }
 
     case 'curtain_pelmet': {
-      // Ceiling-mounted recessed curtain valance box
-      acc.addBox('furn_cabinet_ivory', 0, h * 0.5, d * 0.5 - 0.02, w, h, 0.036, tf);
-      acc.addBox('furn_cabinet_ivory', 0, h - 0.018, 0, w, 0.036, d, tf);
+      // Ceiling-mounted recessed curtain valance box (tagged ohKind: 'pelmet' so heightfield skips ceiling trim)
+      acc.addBox('pelmet_ivory', 0, h * 0.5, d * 0.5 - 0.02, w, h, 0.036, tf);
+      acc.addBox('pelmet_ivory', 0, h - 0.018, 0, w, 0.036, d, tf);
       break;
     }
 

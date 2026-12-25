@@ -31,6 +31,7 @@ test('Standalone skill directory runs compile.mjs and privacy-check.mjs in an is
     // Confirm self-contained references/ manuals exist, are non-empty, match docs/, and are linked in SKILL.md
     const skillMd = fs.readFileSync(path.join(isolatedSkillDir, 'SKILL.md'), 'utf8');
     for (const refDoc of [
+      'templates-gallery.md',
       'ha-zero-to-one-install.md',
       'device-binding-guide.md',
       'external-glb-contract.md'
@@ -52,6 +53,21 @@ test('Standalone skill directory runs compile.mjs and privacy-check.mjs in an is
       fs.readFileSync(path.join(isolatedSkillDir, 'assets/floorplan.schema.json'), 'utf8'),
       fs.readFileSync(path.join(repoRoot, 'schemas/floorplan.schema.json'), 'utf8')
     );
+
+    // Verify bindings.schema.json includes all 6 themes + 'auto' and optional energy schema
+    const bindingsSchema = JSON.parse(
+      fs.readFileSync(path.join(isolatedSkillDir, 'assets/bindings.schema.json'), 'utf8')
+    );
+    assert.deepEqual(bindingsSchema.properties.theme.enum, [
+      'auto',
+      'warm-ivory',
+      'midnight-gold',
+      'dusk-aurora',
+      'mint-fresh',
+      'obsidian-pro',
+      'glass-minimal'
+    ]);
+    assert.ok(bindingsSchema.properties.energy && bindingsSchema.properties.room_sensors);
 
     const outDir = path.join(tempRoot, 'compiled-out');
     execFileSync(

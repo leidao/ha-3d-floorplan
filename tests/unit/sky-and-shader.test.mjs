@@ -5,8 +5,13 @@ import {
   computeSolarPosition,
   createSkyController,
   createCurtainsController,
-  verifyThreeShaderAnchors
+  verifyThreeShaderAnchors,
+  MICRO_TEXTURE_SIZE,
+  generateMicroTexturePixels
 } from '../../src/engine/index.js';
+import { THEME_IDS, THEMES, resolveTheme } from '../../src/card/themes.js';
+import { resolveHotspotCollisions } from '../../src/card/hotspots.js';
+import { hasValidEnergyBindings } from '../../src/card/tab-energy.js';
 
 function makeMockLights() {
   return {
@@ -150,4 +155,76 @@ test('Pleated curtains controller scales arbitrary-angle panels and links window
   assert.ok(openScale < closedScale, 'Open curtain cloth scale must be narrower than closed cloth scale');
 
   ctrl.dispose();
+});
+
+test('256x256 RGBA procedural micro-texture is deterministic, non-uniform across all 4 channels, and wrap-safe', () => {
+  const pxA = generateMicroTexturePixels(MICRO_TEXTURE_SIZE);
+  const pxB = generateMicroTexturePixels(MICRO_TEXTURE_SIZE);
+  assert.equal(pxA.length, 256 * 256 * 4);
+  assert.equal(Buffer.compare(Buffer.from(pxA), Buffer.from(pxB)), 0);
+
+  // Verify each channel (R=wood, G=mineral, B=rug, A=fabric) has meaningful tonal variance
+  for (let ch = 0; ch < 4; ch++) {
+    let min = 255;
+    let max = 0;
+    for (let i = ch; i < pxA.length; i += 4) {
+      if (pxA[i] < min) min = pxA[i];
+      if (pxA[i] > max) max = pxA[i];
+    }
+    assert.ok(max - min >= 35, `Expected micro-texture channel ${ch} range >= 35, got ${max - min}`);
+
+    // Verify periodic wrap continuity across left/right edges (x=255 -> x=0) and top/bottom edges (y=255 -> y=0)
+    let sumEdgeDiffX = 0;
+    let sumEdgeDiffY = 0;
+    for (let k = 0; k < 256; k++) {
+      const left = pxA[(k * 256 + 0) * 4 + ch];
+      const right = pxA[(k * 256 + 255) * 4 + ch];
+      sumEdgeDiffX += Math.abs(left - right);
+
+      const top = pxA[(0 * 256 + k) * 4 + ch];
+      const bot = pxA[(255 * 256 + k) * 4 + ch];
+      sumEdgeDiffY += Math.abs(top - bot);
+    }
+    assert.ok(sumEdgeDiffX / 256 < 28, `Channel ${ch} horizontal wrap seam jump too large: ${sumEdgeDiffX / 256}`);
+    assert.ok(sumEdgeDiffY / 256 < 28, `Channel ${ch} vertical wrap seam jump too large: ${sumEdgeDiffY / 256}`);
+  }
+});
+
+test('6 visual themes registry, auto darkMode resolution, 2D hotspot repulsion solver & on-demand energy gate', () => {
+  assert.equal(THEME_IDS.length, 6);
+  for (const id of THEME_IDS) {
+    const t = THEMES[id];
+    assert.ok(t && t.id === id && t.wallCapHex && t.vars['--ha3d-accent']);
+  }
+
+  assert.equal(resolveTheme('auto', { themes: { darkMode: false } }).id, 'warm-ivory');
+  assert.equal(resolveTheme('auto', { themes: { darkMode: true } }).id, 'midnight-gold');
+  assert.equal(resolveTheme('unknown-theme', null).id, 'warm-ivory');
+
+  // Overlapping hotspots at identical/tight coordinates get pushed >= 40px apart within stage bounds
+  const solved = resolveHotspotCollisions(
+    [
+      { id: 'r1', x: 200, y: 200 },
+      { id: 'r2', x: 202, y: 201 },
+      { id: 'r3', x: 205, y: 199 }
+    ],
+    640,
+    480,
+    42
+  );
+  for (let i = 0; i < solved.length; i++) {
+    for (let j = i + 1; j < solved.length; j++) {
+      const d = Math.hypot(solved[i].x - solved[j].x, solved[i].y - solved[j].y);
+      assert.ok(d >= 40, `Expected pushed hotspot distance >= 40px, got ${d.toFixed(2)}px`);
+    }
+  }
+
+  // Strictly on-demand Energy tab gate
+  assert.equal(hasValidEnergyBindings({ lights: { a: 'light.demo_a' } }), false);
+  assert.equal(hasValidEnergyBindings({ energy: {} }), false);
+  assert.equal(hasValidEnergyBindings({ energy: { devices: [] } }), false);
+  assert.equal(
+    hasValidEnergyBindings({ energy: { today_kwh_entity: 'sensor.demo_today_kwh' } }),
+    true
+  );
 });

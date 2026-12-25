@@ -4,15 +4,27 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f5ece0'/%3E%3Cpath d='M7 16L16 8l9 8v9H7z' fill='%23c47d3e'/%3E%3C/svg%3E" />
-    <title>HA 3D Floorplan · 暖米白三维交互样板间</title>
+    <title>HA 3D Floorplan v1.1 · 六套户型 × 六套主题交互样板间</title>
     <style>
       :root {
-        --page-bg: #f3ece0;
-        --bar-bg: rgba(255, 252, 247, 0.9);
+        --page-bg: linear-gradient(180deg, #f7f2e9 0%, #ebe2d4 100%);
+        --bar-bg: rgba(255, 252, 247, 0.90);
+        --seg-bg: #efe8dc;
+        --seg-active: #fffdf9;
         --border: rgba(124, 104, 80, 0.18);
-        --text: #2c3531;
-        --muted: #756c61;
-        --accent: #c47d3e;
+        --text: #2b332f;
+        --muted: #746b60;
+        --accent: #c27d38;
+      }
+      body[data-page-dark="true"] {
+        --page-bg: linear-gradient(180deg, #0f141f 0%, #090d15 100%);
+        --bar-bg: rgba(22, 29, 44, 0.88);
+        --seg-bg: rgba(34, 44, 66, 0.85);
+        --seg-active: rgba(52, 66, 96, 0.95);
+        --border: rgba(220, 190, 130, 0.18);
+        --text: #f0ece4;
+        --muted: #9aa5ba;
+        --accent: #dfb364;
       }
       * {
         box-sizing: border-box;
@@ -20,14 +32,15 @@
       body {
         margin: 0;
         min-height: 100vh;
-        background: linear-gradient(180deg, #f7f1e7 0%, #ede3d3 100%);
+        background: var(--page-bg);
         color: var(--text);
         font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+        transition: background 0.3s ease, color 0.3s ease;
       }
       .page-container {
-        max-width: 1060px;
+        max-width: 1320px;
         margin: 0 auto;
-        padding: 14px 14px 28px;
+        padding: 12px 16px 32px;
         display: flex;
         flex-direction: column;
         gap: 12px;
@@ -37,30 +50,31 @@
         flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
-        gap: 10px 16px;
+        gap: 9px 14px;
         padding: 10px 14px;
         border-radius: 16px;
         background: var(--bar-bg);
         border: 1px solid var(--border);
         backdrop-filter: blur(10px);
-        box-shadow: 0 4px 16px rgba(70, 54, 36, 0.05);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
       }
       .console-group {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
+        gap: 7px;
       }
       .console-tag {
         font-size: 11.5px;
-        font-weight: 600;
+        font-weight: 650;
         color: var(--muted);
         letter-spacing: 0.02em;
+        white-space: nowrap;
       }
       .seg-group {
         display: inline-flex;
         flex-wrap: wrap;
-        background: #efe8dc;
+        background: var(--seg-bg);
         padding: 2px;
         border-radius: 14px;
         border: 1px solid var(--border);
@@ -70,32 +84,67 @@
         border: none;
         background: transparent;
         color: var(--muted);
-        padding: 5px 12px;
+        padding: 5px 10px;
         border-radius: 999px;
-        font-size: 12px;
-        font-weight: 500;
+        font-size: 11.5px;
+        font-weight: 550;
         cursor: pointer;
+        white-space: nowrap;
         transition: all 0.15s ease;
       }
       .seg-btn[aria-pressed="true"] {
-        background: #fffdf9;
+        background: var(--seg-active);
         color: var(--text);
-        font-weight: 600;
-        box-shadow: 0 1px 4px rgba(50, 38, 24, 0.1);
+        font-weight: 650;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+      }
+      .theme-dots {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px;
+      }
+      .theme-dot-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        border: 1px solid var(--border);
+        background: var(--seg-bg);
+        color: var(--muted);
+        padding: 3.5px 9px 3.5px 6px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 550;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: all 0.15s ease;
+      }
+      .theme-dot-btn[aria-pressed="true"] {
+        border-color: var(--accent);
+        background: var(--seg-active);
+        color: var(--text);
+        font-weight: 650;
+      }
+      .swatch-circle {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        border: 1px solid rgba(128, 128, 128, 0.35);
+        flex-shrink: 0;
       }
       .timeline-box {
         display: flex;
         align-items: center;
         gap: 8px;
-        min-width: 240px;
+        min-width: 210px;
         flex: 1;
-        max-width: 380px;
+        max-width: 310px;
       }
       .time-readout {
         font-size: 12.5px;
-        font-weight: 600;
+        font-weight: 650;
         font-variant-numeric: tabular-nums;
-        min-width: 44px;
+        min-width: 42px;
         color: var(--accent);
       }
       .solar-slider {
@@ -103,13 +152,14 @@
         accent-color: var(--accent);
         cursor: pointer;
       }
-      @media (max-width: 640px) {
+      @media (max-width: 767px) {
         .page-container {
-          padding: 8px 8px 20px;
+          padding: 8px 8px 76px;
           gap: 8px;
         }
         .demo-console {
-          padding: 9px 11px;
+          padding: 8px 10px;
+          gap: 7px 10px;
         }
         .timeline-box {
           max-width: 100%;
@@ -122,19 +172,49 @@
     <div class="page-container">
       <header class="demo-console" data-testid="demo-console" aria-label="样板间演示控制台">
         <div class="console-group">
-          <span class="console-tag">样板切换</span>
+          <span class="console-tag">6套户型</span>
           <div class="seg-group">
             <button type="button" class="seg-btn" data-preset="sunny3br" aria-pressed="true">
-              晴居 · 三室两厅
+              115㎡ 晴居三居
             </button>
-            <button type="button" class="seg-btn" data-preset="minimal2br" aria-pressed="false">
-              极简 · 两室 (仅2灯)
-            </button>
-            <button type="button" class="seg-btn" data-preset="blindtestA" aria-pressed="false">
-              实测 A · 82㎡ 两居 (墙控 fallback)
+            <button type="button" class="seg-btn" data-preset="grand4br" aria-pressed="false">
+              142㎡ 大横厅四房
             </button>
             <button type="button" class="seg-btn" data-preset="blindtestB" aria-pressed="false">
-              实测 B · 120㎡ L厅三居 (飘窗+定制)
+              120㎡ L厅三居
+            </button>
+            <button type="button" class="seg-btn" data-preset="blindtestA" aria-pressed="false">
+              82㎡ 刚需两居(墙控)
+            </button>
+            <button type="button" class="seg-btn" data-preset="minimal2br" aria-pressed="false">
+              68㎡ 极简两室(2灯)
+            </button>
+            <button type="button" class="seg-btn" data-preset="compact1br" aria-pressed="false">
+              48㎡ 一室公寓
+            </button>
+          </div>
+        </div>
+
+        <div class="console-group">
+          <span class="console-tag">6套主题</span>
+          <div class="theme-dots" data-testid="theme-picker">
+            <button type="button" class="theme-dot-btn" data-theme-pick="warm-ivory" aria-pressed="true">
+              <span class="swatch-circle" style="background:#e8dccb;"></span>暖米白
+            </button>
+            <button type="button" class="theme-dot-btn" data-theme-pick="midnight-gold" aria-pressed="false">
+              <span class="swatch-circle" style="background:#162136;border-color:#dfb364;"></span>流金夜幕
+            </button>
+            <button type="button" class="theme-dot-btn" data-theme-pick="dusk-aurora" aria-pressed="false">
+              <span class="swatch-circle" style="background:#2a2445;border-color:#9d84ff;"></span>暮紫星光
+            </button>
+            <button type="button" class="theme-dot-btn" data-theme-pick="mint-fresh" aria-pressed="false">
+              <span class="swatch-circle" style="background:#cfe6d8;"></span>薄荷奶绿
+            </button>
+            <button type="button" class="theme-dot-btn" data-theme-pick="obsidian-pro" aria-pressed="false">
+              <span class="swatch-circle" style="background:#1c1e22;border-color:#e09f3e;"></span>曜石黑
+            </button>
+            <button type="button" class="theme-dot-btn" data-theme-pick="glass-minimal" aria-pressed="false">
+              <span class="swatch-circle" style="background:#ffffff;"></span>极简纯白
             </button>
           </div>
         </div>
@@ -155,7 +235,6 @@
         </div>
 
         <div class="console-group">
-          <span class="console-tag">天气</span>
           <div class="seg-group">
             <button type="button" class="seg-btn" data-weather="sunny" aria-pressed="true">晴朗</button>
             <button type="button" class="seg-btn" data-weather="cloudy" aria-pressed="false">阴云</button>
@@ -165,7 +244,7 @@
             class="seg-btn"
             data-testid="toggle-cove-fallback"
             aria-pressed="false"
-            style="border: 1px solid var(--border); background: #f6efe3;"
+            style="border: 1px solid var(--border); background: var(--seg-bg);"
             title="模拟物理墙控关电导致智能灯带离线，验证自动无缝回退物理墙控供电开关"
           >
             模拟灯带墙控断电
@@ -175,10 +254,9 @@
             target="_blank"
             rel="noopener noreferrer"
             class="seg-btn"
-            style="border: 1px solid var(--border); background: #fffdf9; text-decoration: none; color: var(--text);"
-            title="查看 ha-3d-floorplan GitHub 开源仓库、跨 Agent Skill 与 HACS 安装说明"
+            style="border: 1px solid var(--border); background: var(--seg-active); text-decoration: none; color: var(--text);"
           >
-            GitHub 开源仓 ↗
+            GitHub ↗
           </a>
         </div>
       </header>

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Build static GitHub Pages showcase demo (`demo-dist/`):
- *   1. Deterministically compiles the 2 fictional showroom floorplans into content-hashed .glb files.
+ *   1. Deterministically compiles all 6 Chinese mainstream apartment templates into content-hashed .glb files.
  *   2. Generates a minimal metadata-free external .glb sample for fallback testing.
  *   3. Runs Vite to bundle `demo/` into `demo-dist/`.
  */
@@ -14,90 +14,58 @@ import { compileFloorplan } from '../skills/ha-3d-floorplan/scripts/compile.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
+const templatesDir = path.join(repoRoot, 'skills/ha-3d-floorplan/assets/templates');
 const modelsDir = path.join(repoRoot, 'demo/public/models');
 
 fs.rmSync(modelsDir, { recursive: true, force: true });
 fs.mkdirSync(modelsDir, { recursive: true });
 
-// 1. Compile Sunny 3BR Showroom
-const sunny3br = compileFloorplan({
-  inputPath: path.join(repoRoot, 'skills/ha-3d-floorplan/assets/templates/3br-sunny-through.json'),
-  outDir: modelsDir,
-  stem: 'sunny-3br',
-  writeFiles: true
-});
-if (!sunny3br.report.ok) {
-  throw new Error('Failed to compile 3br-sunny-through.json');
+const TEMPLATE_SPECS = [
+  { key: 'compact1br', file: '1br-compact.json', stem: 'compact-1br' },
+  { key: 'minimal2br', file: '2br-minimal.json', stem: 'minimal-2br' },
+  { key: 'blindtestA', file: '2br-compact-82sqm.json', stem: 'compact-82sqm' },
+  { key: 'sunny3br', file: '3br-sunny-through.json', stem: 'sunny-3br' },
+  { key: 'blindtestB', file: '3br-l-living-120sqm.json', stem: 'l-living-120sqm' },
+  { key: 'grand4br', file: '4br-grand-142sqm.json', stem: 'grand-4br-142sqm' }
+];
+
+const manifest = {};
+let minimalGlbBuffer = null;
+
+for (const spec of TEMPLATE_SPECS) {
+  const res = compileFloorplan({
+    inputPath: path.join(templatesDir, spec.file),
+    outDir: modelsDir,
+    stem: spec.stem,
+    writeFiles: true
+  });
+  if (!res.report.ok) {
+    throw new Error(`Failed to compile ${spec.file}: ${JSON.stringify(res.report.diagnostics)}`);
+  }
+  const warnDiags = (res.report.diagnostics || []).filter((d) => d.level === 'warn');
+  if (warnDiags.length > 0) {
+    throw new Error(`Unexpected warnings in template ${spec.file}: ${JSON.stringify(warnDiags)}`);
+  }
+  if (spec.key === 'minimal2br') {
+    minimalGlbBuffer = res.glbBuffer;
+  }
+  manifest[spec.key] = {
+    templateFile: spec.file,
+    glb: `./models/${res.report.artifacts.glb}`,
+    previewSvg: `./models/${res.report.artifacts.preview_svg}`,
+    hash8: res.report.artifacts.hash8,
+    summary: res.report.summary
+  };
 }
 
-// 2. Compile Minimal 2BR Starter (2 lights, 0 sensors)
-const minimal2br = compileFloorplan({
-  inputPath: path.join(repoRoot, 'skills/ha-3d-floorplan/assets/templates/2br-minimal.json'),
-  outDir: modelsDir,
-  stem: 'minimal-2br',
-  writeFiles: true
-});
-if (!minimal2br.report.ok) {
-  throw new Error('Failed to compile 2br-minimal.json');
-}
-
-// 3. Compile Real-World Blindtest A (82㎡ Compact 2BR with Wall-Switch Fallback)
-const blindtestA = compileFloorplan({
-  inputPath: path.join(repoRoot, 'demo/samples/blindtest-a-82sqm.json'),
-  outDir: modelsDir,
-  stem: 'blindtest-a-82sqm',
-  writeFiles: true
-});
-if (!blindtestA.report.ok) {
-  throw new Error(`Failed to compile blindtest-a-82sqm.json: ${JSON.stringify(blindtestA.report.diagnostics)}`);
-}
-
-// 4. Compile Real-World Blindtest B (120㎡ L-Hall 3BR with Protruding Bay & Custom Cabinetry)
-const blindtestB = compileFloorplan({
-  inputPath: path.join(repoRoot, 'demo/samples/blindtest-b-120sqm.json'),
-  outDir: modelsDir,
-  stem: 'blindtest-b-120sqm',
-  writeFiles: true
-});
-if (!blindtestB.report.ok) {
-  throw new Error(`Failed to compile blindtest-b-120sqm.json: ${JSON.stringify(blindtestB.report.diagnostics)}`);
-}
-
-// 5. Build a raw external .glb WITHOUT scene.extras.ha3dHome to verify graceful PBR fallback
-const rawExternalBuffer = stripHa3dMetadataFromGlb(minimal2br.glbBuffer);
+// Build a raw external .glb WITHOUT scene.extras.ha3dHome to verify graceful PBR fallback
+const rawExternalBuffer = stripHa3dMetadataFromGlb(minimalGlbBuffer);
 const rawHash8 = crypto.createHash('sha256').update(rawExternalBuffer).digest('hex').slice(0, 8);
 const rawExternalName = `external-raw.${rawHash8}.glb`;
 fs.writeFileSync(path.join(modelsDir, rawExternalName), rawExternalBuffer);
-
-const manifest = {
-  sunny3br: {
-    glb: `./models/${sunny3br.report.artifacts.glb}`,
-    previewSvg: `./models/${sunny3br.report.artifacts.preview_svg}`,
-    hash8: sunny3br.report.artifacts.hash8,
-    summary: sunny3br.report.summary
-  },
-  minimal2br: {
-    glb: `./models/${minimal2br.report.artifacts.glb}`,
-    previewSvg: `./models/${minimal2br.report.artifacts.preview_svg}`,
-    hash8: minimal2br.report.artifacts.hash8,
-    summary: minimal2br.report.summary
-  },
-  blindtestA: {
-    glb: `./models/${blindtestA.report.artifacts.glb}`,
-    previewSvg: `./models/${blindtestA.report.artifacts.preview_svg}`,
-    hash8: blindtestA.report.artifacts.hash8,
-    summary: blindtestA.report.summary
-  },
-  blindtestB: {
-    glb: `./models/${blindtestB.report.artifacts.glb}`,
-    previewSvg: `./models/${blindtestB.report.artifacts.preview_svg}`,
-    hash8: blindtestB.report.artifacts.hash8,
-    summary: blindtestB.report.summary
-  },
-  externalRaw: {
-    glb: `./models/${rawExternalName}`,
-    hash8: rawHash8
-  }
+manifest.externalRaw = {
+  glb: `./models/${rawExternalName}`,
+  hash8: rawHash8
 };
 
 fs.writeFileSync(
@@ -106,26 +74,22 @@ fs.writeFileSync(
   'utf8'
 );
 
-// 4. Bundle demo site with Vite
+// Bundle demo site with Vite
 const viteBin = path.join(repoRoot, 'node_modules/.bin/vite');
 execFileSync(viteBin, ['build', '--config', 'vite.demo.config.mjs'], {
   cwd: repoRoot,
   stdio: 'inherit'
 });
 
-// If standalone card bundle exists in dist/, copy it into demo-dist/ for standalone Webpage/Lovelace testing
+// Copy standalone card bundle into demo-dist/ if built
 const cardDistPath = path.join(repoRoot, 'dist/ha-3d-home-card.js');
 if (fs.existsSync(cardDistPath)) {
   fs.copyFileSync(cardDistPath, path.join(repoRoot, 'demo-dist/ha-3d-home-card.js'));
 }
 
-console.log('[build-demo] Built demo-dist/ with hashed models:', {
-  sunny3br: sunny3br.report.artifacts.glb,
-  minimal2br: minimal2br.report.artifacts.glb,
-  blindtestA: blindtestA.report.artifacts.glb,
-  blindtestB: blindtestB.report.artifacts.glb,
-  externalRaw: rawExternalName
-});
+process.stdout.write(
+  `[build-demo] Built demo-dist/ with 6 templates: ${TEMPLATE_SPECS.map((s) => `${s.key}=${manifest[s.key].glb}`).join(', ')}\n`
+);
 
 function stripHa3dMetadataFromGlb(glbBuf) {
   const jsonLen = glbBuf.readUInt32LE(12);

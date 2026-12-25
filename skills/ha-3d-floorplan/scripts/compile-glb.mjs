@@ -36,16 +36,23 @@ export function hexToLinearRgba(hex, alpha = 1.0) {
 }
 
 function buildMaterialDefs(wallColorHex) {
+  // 4 distinct harmonious tonal layers in warm-ivory:
+  // 1) Wall cut cap (muted olive warm-grey #d3cec1)
+  // 2) Wall vertical face (soft ivory #f4eee3)
+  // 3) Custom cabinetry body/top (matte warm cream #e8dfd1 + oak/ceramic accents)
+  // 4) Floor surfaces (warm light oak #c4a887 / soft warm-grey tile #d8cfc1)
+  const effectiveWallHex =
+    !wallColorHex || wallColorHex.toLowerCase() === '#f6ecdf' ? '#f4eee3' : wallColorHex;
   return {
-    floor_wood: { hex: '#c4ab8d', roughness: 0.78, metalness: 0.0, ohKind: 'floor_wood' },
-    floor_walnut_wood: { hex: '#946d4c', roughness: 0.74, metalness: 0.0, ohKind: 'floor_walnut_wood' },
-    floor_tile: { hex: '#dfd6c9', roughness: 0.68, metalness: 0.0, ohKind: 'floor_tile' },
-    floor_stone: { hex: '#d3cabf', roughness: 0.84, metalness: 0.0, ohKind: 'floor_stone' },
-    floor_rug: { hex: '#dac8b0', roughness: 0.95, metalness: 0.0, ohKind: 'rug' },
-    wall_plaster: { hex: wallColorHex || '#f6ecdf', roughness: 0.92, metalness: 0.0, ohKind: 'wall' },
-    wall_cut_cap: { hex: '#cbbda9', roughness: 0.94, metalness: 0.0, ohKind: 'wall_cap' },
-    baseboard_wood: { hex: '#cbb396', roughness: 0.8, metalness: 0.0, ohKind: 'baseboard' },
-    door_wood: { hex: '#cfb699', roughness: 0.76, metalness: 0.0, ohKind: 'door' },
+    floor_wood: { hex: '#c4a887', roughness: 0.78, metalness: 0.0, ohKind: 'floor_wood' },
+    floor_walnut_wood: { hex: '#926b4a', roughness: 0.74, metalness: 0.0, ohKind: 'floor_walnut_wood' },
+    floor_tile: { hex: '#d8cfc1', roughness: 0.68, metalness: 0.0, ohKind: 'floor_tile' },
+    floor_stone: { hex: '#ccc3b6', roughness: 0.84, metalness: 0.0, ohKind: 'floor_stone' },
+    floor_rug: { hex: '#d8c5ac', roughness: 0.95, metalness: 0.0, ohKind: 'rug' },
+    wall_plaster: { hex: effectiveWallHex, roughness: 0.92, metalness: 0.0, ohKind: 'wall' },
+    wall_cut_cap: { hex: '#d3cec1', roughness: 0.94, metalness: 0.0, ohKind: 'wall_cap' },
+    baseboard_wood: { hex: '#c7ae90', roughness: 0.8, metalness: 0.0, ohKind: 'baseboard' },
+    door_wood: { hex: '#cdb496', roughness: 0.76, metalness: 0.0, ohKind: 'door' },
     window_frame: { hex: '#766b60', roughness: 0.58, metalness: 0.14, ohKind: 'frame' },
     window_glass: { hex: '#edf5f7', alpha: 0.24, roughness: 0.15, metalness: 0.0, alphaMode: 'BLEND', doubleSided: true, ohKind: 'glass' },
     furn_walnut: { hex: '#785035', roughness: 0.74, metalness: 0.0, ohKind: 'walnut' },
@@ -53,16 +60,118 @@ function buildMaterialDefs(wallColorHex) {
     furn_linen: { hex: '#dfd1be', roughness: 0.92, metalness: 0.0, ohKind: 'linen' },
     furn_linen_light: { hex: '#eee4d5', roughness: 0.92, metalness: 0.0, ohKind: 'linen_light' },
     furn_oatmeal: { hex: '#e6d9c6', roughness: 0.94, metalness: 0.0, ohKind: 'oatmeal' },
-    furn_cabinet_ivory: { hex: '#f2eae0', roughness: 0.8, metalness: 0.0, ohKind: 'cabinet' },
-    furn_ceramic: { hex: '#faf5ed', roughness: 0.52, metalness: 0.0, ohKind: 'ceramic' },
-    furn_stone: { hex: '#dfd8ce', roughness: 0.7, metalness: 0.0, ohKind: 'stone' },
+    furn_cabinet_ivory: { hex: '#e8dfd1', roughness: 0.82, metalness: 0.0, ohKind: 'cabinet' },
+    pelmet_ivory: { hex: '#ebe3d6', roughness: 0.84, metalness: 0.0, ohKind: 'pelmet' },
+    furn_ceramic: { hex: '#f8f3eb', roughness: 0.52, metalness: 0.0, ohKind: 'ceramic' },
+    furn_stone: { hex: '#ddd5ca', roughness: 0.7, metalness: 0.0, ohKind: 'stone' },
     furn_terracotta: { hex: '#c58564', roughness: 0.88, metalness: 0.0, ohKind: 'terracotta' },
     furn_sage: { hex: '#94a694', roughness: 0.9, metalness: 0.0, ohKind: 'sage' },
     furn_foliage: { hex: '#638252', roughness: 0.88, metalness: 0.0, doubleSided: true, ohKind: 'foliage' },
     furn_metal: { hex: '#bbb4ab', roughness: 0.42, metalness: 0.35, ohKind: 'metal' },
     furn_charcoal: { hex: '#49433d', roughness: 0.65, metalness: 0.12, ohKind: 'charcoal' },
-    luminaire_diffuser: { hex: '#fff8ec', roughness: 0.45, metalness: 0.0, ohKind: 'luminaire' }
+    luminaire_diffuser: { hex: '#fff8ec', alpha: 0.42, roughness: 0.42, metalness: 0.0, alphaMode: 'BLEND', ohKind: 'luminaire' }
   };
+}
+
+export const MAX_EXTERIOR_FACADES = 16;
+
+/**
+ * Group exterior wall segments into at most 16 collinear / co-directional exterior facades
+ * for smart foreground cutaway (`_FACADE` vertex attribute 0..15; interior = -1).
+ */
+export function assignExteriorFacades(wallSegments = []) {
+  const groups = [];
+  for (const seg of wallSegments) {
+    if (seg.kind !== 'exterior') {
+      seg.facadeId = -1;
+      continue;
+    }
+    const nx = seg.normal[0];
+    const nz = seg.normal[1];
+    const mx = (seg.p0[0] + seg.p1[0]) * 0.5;
+    const mz = (seg.p0[1] + seg.p1[1]) * 0.5;
+    const lineDist = mx * nx + mz * nz;
+    const w = Math.max(0.05, seg.length || 1);
+
+    let matched = null;
+    for (const g of groups) {
+      const dot = g.nx * nx + g.nz * nz;
+      if (dot > 0.992 && Math.abs(g.lineDist - lineDist) < 0.18) {
+        matched = g;
+        break;
+      }
+    }
+
+    if (matched) {
+      const nextW = matched.weight + w;
+      matched.cx = (matched.cx * matched.weight + mx * w) / nextW;
+      matched.cz = (matched.cz * matched.weight + mz * w) / nextW;
+      const sumNx = matched.nx * matched.weight + nx * w;
+      const sumNz = matched.nz * matched.weight + nz * w;
+      const nl = Math.hypot(sumNx, sumNz) || 1;
+      matched.nx = sumNx / nl;
+      matched.nz = sumNz / nl;
+      matched.lineDist = matched.cx * matched.nx + matched.cz * matched.nz;
+      matched.weight = nextW;
+      matched.segments.push(seg);
+    } else {
+      groups.push({
+        nx,
+        nz,
+        cx: mx,
+        cz: mz,
+        lineDist,
+        weight: w,
+        segments: [seg]
+      });
+    }
+  }
+
+  // Cap to MAX_EXTERIOR_FACADES (16) by merging co-directional facades if needed
+  while (groups.length > MAX_EXTERIOR_FACADES) {
+    let bestI = 0;
+    let bestJ = 1;
+    let bestScore = -Infinity;
+    for (let i = 0; i < groups.length; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        const dot = groups[i].nx * groups[j].nx + groups[i].nz * groups[j].nz;
+        const distPenalty = Math.abs(groups[i].lineDist - groups[j].lineDist) * 0.01;
+        const score = dot - distPenalty;
+        if (score > bestScore) {
+          bestScore = score;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+    const gA = groups[bestI];
+    const gB = groups[bestJ];
+    const nextW = gA.weight + gB.weight;
+    gA.cx = (gA.cx * gA.weight + gB.cx * gB.weight) / nextW;
+    gA.cz = (gA.cz * gA.weight + gB.cz * gB.weight) / nextW;
+    const sumNx = gA.nx * gA.weight + gB.nx * gB.weight;
+    const sumNz = gA.nz * gA.weight + gB.nz * gB.weight;
+    const nl = Math.hypot(sumNx, sumNz) || 1;
+    gA.nx = sumNx / nl;
+    gA.nz = sumNz / nl;
+    gA.lineDist = gA.cx * gA.nx + gA.cz * gA.nz;
+    gA.weight = nextW;
+    gA.segments.push(...gB.segments);
+    groups.splice(bestJ, 1);
+  }
+
+  const facades = groups.map((g, idx) => {
+    for (const seg of g.segments) {
+      seg.facadeId = idx;
+    }
+    return {
+      id: idx,
+      outward: [Number(g.nx.toFixed(5)), Number(g.nz.toFixed(5))],
+      center: [Number(g.cx.toFixed(3)), Number(g.cz.toFixed(3))]
+    };
+  });
+
+  return facades;
 }
 
 /** Add an oriented wall slab along segment axis from t0..t1, height y0..y1, thickness centered at normalOffset. */
@@ -114,6 +223,7 @@ function buildFloorsGroup(rooms) {
     for (const [x, z] of poly) {
       b.positions.push(x, yTop, z);
       b.normals.push(0, 1, 0);
+      b.facades.push(-1);
     }
     for (const [i0, i1, i2] of tris) {
       b.indices.push(topBase + i0, topBase + i2, topBase + i1);
@@ -124,6 +234,7 @@ function buildFloorsGroup(rooms) {
     for (const [x, z] of poly) {
       b.positions.push(x, baseBottom, z);
       b.normals.push(0, -1, 0);
+      b.facades.push(-1);
     }
     for (const [i0, i1, i2] of tris) {
       b.indices.push(botBase + i0, botBase + i1, botBase + i2);
@@ -146,10 +257,13 @@ function buildFloorsGroup(rooms) {
   return acc;
 }
 
-/** Build cutaway walls, lintels, window sills, baseboards, and door/window joinery. */
+/** Build cutaway walls, lintels, window sills, baseboards, and door/window/glazing joinery. */
 function buildWallsAndOpeningsGroups(norm) {
   const wallsAcc = new MeshAccumulator();
-  const openingsAcc = new MeshAccumulator();
+  const baseboardsAcc = new MeshAccumulator();
+  const doorsAcc = new MeshAccumulator();
+  const windowsAcc = new MeshAccumulator();
+  const glazingAcc = new MeshAccumulator();
 
   const wallH = norm.wall.height;
   const bbH = norm.wall.baseboard_height;
@@ -163,6 +277,13 @@ function buildWallsAndOpeningsGroups(norm) {
   }
 
   for (const seg of norm.wallSegments) {
+    const facadeTag = seg.kind === 'exterior' && Number.isInteger(seg.facadeId) ? seg.facadeId : -1;
+    wallsAcc.currentFacade = facadeTag;
+    baseboardsAcc.currentFacade = facadeTag;
+    doorsAcc.currentFacade = facadeTag;
+    windowsAcc.currentFacade = facadeTag;
+    glazingAcc.currentFacade = facadeTag;
+
     const ops = (openingsBySeg.get(seg.id) || []).slice().sort((a, b) => a.offset - b.offset);
     const thick = seg.thickness;
     // Corner mitre extension so perpendicular exterior/interior walls close cleanly without corner notches
@@ -177,7 +298,7 @@ function buildWallsAndOpeningsGroups(norm) {
       // Solid full-height wall before opening
       if (oStart > cursor + 0.005) {
         addOrientedSlab(wallsAcc, 'wall_plaster', 'wall_cut_cap', seg, cursor, oStart, 0, wallH, thick, 0);
-        addBaseboardsForSpan(wallsAcc, seg, Math.max(0, cursor), oStart, bbH, roomById);
+        addBaseboardsForSpan(baseboardsAcc, seg, Math.max(0, cursor), oStart, bbH, roomById);
       }
 
       // Lintel wall above opening [top..wallH]
@@ -190,12 +311,12 @@ function buildWallsAndOpeningsGroups(norm) {
       if (op.sill > 0.02) {
         addOrientedSlab(wallsAcc, 'wall_plaster', 'furn_stone', seg, oStart, oEnd, 0, op.sill, thick, 0);
         if (op.sill > bbH + 0.02) {
-          addBaseboardsForSpan(wallsAcc, seg, oStart, oEnd, bbH, roomById);
+          addBaseboardsForSpan(baseboardsAcc, seg, oStart, oEnd, bbH, roomById);
         }
       }
 
-      // Build opening joinery (door frame + leaf, sliding glass door, or window frame + glass)
-      buildOpeningJoinery(openingsAcc, seg, op, oStart, oEnd);
+      // Build opening joinery into dedicated Doors / Windows / Glazing accumulators
+      buildOpeningJoinery({ doorsAcc, windowsAcc, glazingAcc }, seg, op, oStart, oEnd);
 
       cursor = Math.max(cursor, oEnd);
     }
@@ -205,12 +326,18 @@ function buildWallsAndOpeningsGroups(norm) {
     if (finalEnd > cursor + 0.005) {
       addOrientedSlab(wallsAcc, 'wall_plaster', 'wall_cut_cap', seg, cursor, finalEnd, 0, wallH, thick, 0);
       if (seg.length > Math.max(0, cursor) + 0.01) {
-        addBaseboardsForSpan(wallsAcc, seg, Math.max(0, cursor), seg.length, bbH, roomById);
+        addBaseboardsForSpan(baseboardsAcc, seg, Math.max(0, cursor), seg.length, bbH, roomById);
       }
     }
   }
 
-  return { wallsAcc, openingsAcc };
+  wallsAcc.currentFacade = -1;
+  baseboardsAcc.currentFacade = -1;
+  doorsAcc.currentFacade = -1;
+  windowsAcc.currentFacade = -1;
+  glazingAcc.currentFacade = -1;
+
+  return { wallsAcc, baseboardsAcc, doorsAcc, windowsAcc, glazingAcc };
 }
 
 function addBaseboardsForSpan(acc, seg, t0, t1, bbH, roomById) {
@@ -235,7 +362,7 @@ function addBaseboardsForSpan(acc, seg, t0, t1, bbH, roomById) {
   }
 }
 
-function buildOpeningJoinery(acc, seg, op, t0, t1) {
+function buildOpeningJoinery({ doorsAcc, windowsAcc, glazingAcc }, seg, op, t0, t1) {
   if (op.type === 'open') return; // Clean archway without joinery
 
   const width = t1 - t0;
@@ -246,26 +373,26 @@ function buildOpeningJoinery(acc, seg, op, t0, t1) {
   const y1 = op.sill + op.height;
 
   if (op.type === 'window' || op.type === 'bay_window' || op.type === 'french_window') {
-    // Window outer frame
-    addOrientedSlab(acc, 'window_frame', 'window_frame', seg, t0, t0 + frameT, y0, y1, seg.thickness * 0.55, 0);
-    addOrientedSlab(acc, 'window_frame', 'window_frame', seg, t1 - frameT, t1, y0, y1, seg.thickness * 0.55, 0);
-    addOrientedSlab(acc, 'window_frame', 'window_frame', seg, t0, t1, y1 - frameT, y1, seg.thickness * 0.55, 0);
-    addOrientedSlab(acc, 'window_frame', 'window_frame', seg, t0, t1, y0, y0 + frameT, seg.thickness * 0.55, 0);
+    // Window outer frame -> BuildingWindows
+    addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, t0, t0 + frameT, y0, y1, seg.thickness * 0.55, 0);
+    addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, t1 - frameT, t1, y0, y1, seg.thickness * 0.55, 0);
+    addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, t0, t1, y1 - frameT, y1, seg.thickness * 0.55, 0);
+    addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, t0, t1, y0, y0 + frameT, seg.thickness * 0.55, 0);
 
-    // Center mullion(s) for wide windows
+    // Center mullion(s) for wide windows -> BuildingWindows
     const panes = Math.max(1, Math.round(width / 1.05));
     for (let p = 1; p < panes; p++) {
       const tm = t0 + (width * p) / panes;
-      addOrientedSlab(acc, 'window_frame', 'window_frame', seg, tm - 0.016, tm + 0.016, y0 + frameT, y1 - frameT, 0.036, 0);
+      addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, tm - 0.016, tm + 0.016, y0 + frameT, y1 - frameT, 0.036, 0);
     }
 
-    // Translucent glass pane
-    addOrientedSlab(acc, 'window_glass', 'window_glass', seg, t0 + frameT, t1 - frameT, y0 + frameT, y1 - frameT, 0.016, 0);
+    // Translucent glass pane -> BuildingGlazing
+    addOrientedSlab(glazingAcc, 'window_glass', 'window_glass', seg, t0 + frameT, t1 - frameT, y0 + frameT, y1 - frameT, 0.016, 0);
   } else if (op.type === 'sliding') {
-    // Dual overlapping narrow-bezel glass sliding doors
-    addOrientedSlab(acc, 'window_frame', 'window_frame', seg, t0, t0 + 0.035, y0, y1, jambDepth, 0);
-    addOrientedSlab(acc, 'window_frame', 'window_frame', seg, t1 - 0.035, t1, y0, y1, jambDepth, 0);
-    addOrientedSlab(acc, 'window_frame', 'window_frame', seg, t0, t1, y1 - 0.035, y1, jambDepth, 0);
+    // Dual overlapping narrow-bezel glass sliding doors -> frames in BuildingWindows, panes in BuildingGlazing
+    addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, t0, t0 + 0.035, y0, y1, jambDepth, 0);
+    addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, t1 - 0.035, t1, y0, y1, jambDepth, 0);
+    addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, t0, t1, y1 - 0.035, y1, jambDepth, 0);
 
     const mid = (t0 + t1) * 0.5;
     // Left panel slightly closed, right panel slightly slid open for visual readability
@@ -275,15 +402,15 @@ function buildOpeningJoinery(acc, seg, op, t0, t1) {
     const pB1 = t1 - 0.21;
     for (const [s0, s1, nOff] of [[pA0, pA1, -0.022], [pB0, pB1, 0.022]]) {
       if (s1 - s0 <= 0.1) continue;
-      addOrientedSlab(acc, 'window_frame', 'window_frame', seg, s0, s0 + 0.028, y0, y1 - 0.035, 0.028, nOff);
-      addOrientedSlab(acc, 'window_frame', 'window_frame', seg, s1 - 0.028, s1, y0, y1 - 0.035, 0.028, nOff);
-      addOrientedSlab(acc, 'window_glass', 'window_glass', seg, s0 + 0.028, s1 - 0.028, y0 + 0.02, y1 - 0.05, 0.012, nOff);
+      addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, s0, s0 + 0.028, y0, y1 - 0.035, 0.028, nOff);
+      addOrientedSlab(windowsAcc, 'window_frame', 'window_frame', seg, s1 - 0.028, s1, y0, y1 - 0.035, 0.028, nOff);
+      addOrientedSlab(glazingAcc, 'window_glass', 'window_glass', seg, s0 + 0.028, s1 - 0.028, y0 + 0.02, y1 - 0.05, 0.012, nOff);
     }
   } else {
-    // Swinging wooden door: jambs + ajar leaf (26 deg open into op.swingsInto room)
-    addOrientedSlab(acc, 'door_wood', 'door_wood', seg, t0, t0 + frameT, y0, y1, jambDepth, 0);
-    addOrientedSlab(acc, 'door_wood', 'door_wood', seg, t1 - frameT, t1, y0, y1, jambDepth, 0);
-    addOrientedSlab(acc, 'door_wood', 'door_wood', seg, t0, t1, y1 - frameT, y1, jambDepth, 0);
+    // Swinging wooden door: jambs + ajar leaf (26 deg open into op.swingsInto room) -> BuildingDoors
+    addOrientedSlab(doorsAcc, 'door_wood', 'door_wood', seg, t0, t0 + frameT, y0, y1, jambDepth, 0);
+    addOrientedSlab(doorsAcc, 'door_wood', 'door_wood', seg, t1 - frameT, t1, y0, y1, jambDepth, 0);
+    addOrientedSlab(doorsAcc, 'door_wood', 'door_wood', seg, t0, t1, y1 - frameT, y1, jambDepth, 0);
 
     const leafW = Math.max(0.2, width - frameT * 2);
     const leafH = Math.max(0.4, op.height - frameT - 0.01);
@@ -312,41 +439,75 @@ function buildOpeningJoinery(acc, seg, op, t0, t1) {
       cos,
       sin
     };
-    acc.addBox('door_wood', 0, leafH * 0.5, 0, leafW, leafH, 0.042, tf);
+    doorsAcc.addBox('door_wood', 0, leafH * 0.5, 0, leafW, leafH, 0.042, tf);
     // Minimalist lever handle on latch side (+leafW * 0.38 from center, since hinge is always at -leafW * 0.5)
-    acc.addBox('furn_metal', leafW * 0.38, Math.min(1.0, leafH * 0.5), 0, 0.11, 0.022, 0.09, tf);
+    doorsAcc.addBox('furn_metal', leafW * 0.38, Math.min(1.0, leafH * 0.5), 0, 0.11, 0.022, 0.09, tf);
   }
 }
 
-/** Build subtle physical luminaire fixtures so ceiling lights/strips look grounded in 3D. */
+/**
+ * Build ultra-subtle physical luminaire fixtures:
+ * - Rectangular cove strips (sx > 0.35 && sz > 0.35): 4 hollow perimeter micro-bars (width 0.028m, thickness 0.014m), 100% open center!
+ * - Linear single strips: width <= 0.035m, thickness 0.014m.
+ * - Ceiling lights: ultra-thin low-profile disc (radius <= 0.085m, thickness 0.008m).
+ * - Spotlights: micro dot (radius <= 0.032m, thickness 0.006m).
+ */
 function buildLuminairesGroup(lights) {
   const acc = new MeshAccumulator();
+  acc.currentFacade = -1;
   for (const l of lights) {
     const [x, y, z] = l.position;
     if (l.kind === 'strip' && Array.isArray(l.span)) {
       const [x0, z0, x1, z1] = l.span;
-      const sx = Math.max(0.05, Math.abs(x1 - x0));
-      const sz = Math.max(0.05, Math.abs(z1 - z0));
-      acc.addBox('luminaire_diffuser', (x0 + x1) * 0.5, y, (z0 + z1) * 0.5, sx, 0.024, sz);
+      const minX = Math.min(x0, x1);
+      const maxX = Math.max(x0, x1);
+      const minZ = Math.min(z0, z1);
+      const maxZ = Math.max(z0, z1);
+      const sx = Math.max(0.02, maxX - minX);
+      const sz = Math.max(0.02, maxZ - minZ);
+      const barH = 0.014;
+
+      if (sx > 0.35 && sz > 0.35) {
+        // Hollow perimeter rectangular cove light: 4 ultra-slim edge bars (2.8cm wide, 1.4cm thick)
+        const barW = 0.028;
+        const midX = (minX + maxX) * 0.5;
+        const midZ = (minZ + maxZ) * 0.5;
+        const innerZ = Math.max(0.02, sz - barW * 2);
+        // North & South bars
+        acc.addBox('luminaire_diffuser', midX, y, minZ + barW * 0.5, sx, barH, barW);
+        acc.addBox('luminaire_diffuser', midX, y, maxZ - barW * 0.5, sx, barH, barW);
+        // West & East bars (trimmed between North & South bars to avoid corner overlap)
+        acc.addBox('luminaire_diffuser', minX + barW * 0.5, y, midZ, barW, barH, innerZ);
+        acc.addBox('luminaire_diffuser', maxX - barW * 0.5, y, midZ, barW, barH, innerZ);
+      } else {
+        // Single linear strip bar (width clamped <= 0.035m, thickness 0.014m)
+        const barX = sx <= sz ? Math.min(sx, 0.035) : sx;
+        const barZ = sz < sx ? Math.min(sz, 0.035) : sz;
+        acc.addBox('luminaire_diffuser', (minX + maxX) * 0.5, y, (minZ + maxZ) * 0.5, barX, barH, barZ);
+      }
     } else if (l.kind === 'spot') {
-      acc.addCylinder('furn_ceramic', x, y - 0.018, y + 0.01, z, 0.055, 0.055, 10);
-      acc.addCylinder('luminaire_diffuser', x, y - 0.02, y - 0.015, z, 0.038, 0.038, 10);
+      // Micro downlight dot: radius 0.032m, total thickness 0.006m
+      acc.addCylinder('furn_ceramic', x, y - 0.003, y + 0.003, z, 0.032, 0.032, 10);
+      acc.addCylinder('luminaire_diffuser', x, y - 0.0035, y - 0.002, z, 0.022, 0.022, 10);
     } else if (l.kind === 'lamp') {
       const tf = createPlacementTransform(x, 0, z, 0);
-      acc.addCylinder('furn_walnut', 0, 0, 0.025, 0, 0.16, 0.15, 12, tf);
-      acc.addCylinder('furn_metal', 0, 0.025, Math.max(0.4, y - 0.18), 0, 0.014, 0.014, 8, tf);
-      acc.addCylinder('luminaire_diffuser', 0, Math.max(0.35, y - 0.22), y + 0.04, 0, 0.19, 0.13, 14, tf);
+      acc.addCylinder('furn_walnut', 0, 0, 0.025, 0, 0.15, 0.14, 12, tf);
+      acc.addCylinder('furn_metal', 0, 0.025, Math.max(0.4, y - 0.18), 0, 0.013, 0.013, 8, tf);
+      acc.addCylinder('luminaire_diffuser', 0, Math.max(0.35, y - 0.2), y + 0.03, 0, 0.17, 0.12, 14, tf);
     } else {
-      // Minimalist flush ceiling drum luminaire
-      acc.addCylinder('furn_cabinet_ivory', x, y - 0.035, y + 0.015, z, 0.24, 0.25, 16);
-      acc.addCylinder('luminaire_diffuser', x, y - 0.042, y - 0.032, z, 0.22, 0.22, 16);
+      // Ultra-thin low-profile ceiling micro-disc: radius 0.082m (<= 0.085m), thickness 0.008m
+      acc.addCylinder('furn_cabinet_ivory', x, y - 0.004, y + 0.004, z, 0.082, 0.084, 14);
+      acc.addCylinder('luminaire_diffuser', x, y - 0.0045, y - 0.0025, z, 0.072, 0.072, 14);
     }
   }
   return acc;
 }
 
 /** Construct scene.extras.ha3dHome metadata from normalized floorplan. */
-export function buildHa3dHomeMetadata(norm) {
+export function buildHa3dHomeMetadata(norm, preassignedFacades = null) {
+  const facades = Array.isArray(preassignedFacades)
+    ? preassignedFacades
+    : assignExteriorFacades(norm.wallSegments);
   const roomIndexById = new Map();
   const roomsMeta = norm.rooms.map((r, i) => {
     const idx1 = i + 1;
@@ -393,8 +554,11 @@ export function buildHa3dHomeMetadata(norm) {
 
   const openPassages = [...openPairsSet].map((k) => k.split('|'));
   const segById = new Map(norm.wallSegments.map((s) => [s.id, s]));
+  const windowOps = norm.openings.filter(
+    (op) => op.type === 'window' || op.type === 'bay_window' || op.type === 'french_window'
+  );
 
-  // Curtains metadata with inward normal pointing into room
+  // Curtains metadata with inward normal pointing into room + exterior facade & sill linkage
   const curtainsMeta = norm.curtains.map((c) => {
     const room = roomById.get(c.room);
     const dx = c.end[0] - c.start[0];
@@ -413,12 +577,49 @@ export function buildHa3dHomeMetadata(norm) {
         inward = n2;
       }
     }
+
+    // Resolve associated exterior window & facade for smart cutaway curtain auto-hide
+    let matchedWinOp = c.window_id ? windowOps.find((op) => op.id === c.window_id) : null;
+    if (!matchedWinOp) {
+      let bestDist = 0.95;
+      for (const op of windowOps) {
+        const seg = segById.get(op.segmentId);
+        if (!seg) continue;
+        const midT = op.offset + op.width * 0.5;
+        const wx = seg.p0[0] + seg.dir[0] * midT;
+        const wz = seg.p0[1] + seg.dir[1] * midT;
+        const d = dist2D(mid, [wx, wz]);
+        if (d < bestDist) {
+          bestDist = d;
+          matchedWinOp = op;
+        }
+      }
+    }
+
+    let facade = -1;
+    let sill = Number((c.bottom ?? 0.04).toFixed(4));
+    if (matchedWinOp) {
+      sill = Number((matchedWinOp.sill ?? c.bottom ?? 0.04).toFixed(4));
+      const winSeg = segById.get(matchedWinOp.segmentId);
+      const winRoom = roomById.get(matchedWinOp.room);
+      if (winSeg && winSeg.kind === 'exterior' && Number.isInteger(winSeg.facadeId)) {
+        const perpDist = Math.abs(
+          (mid[0] - winSeg.p0[0]) * winSeg.normal[0] + (mid[1] - winSeg.p0[1]) * winSeg.normal[1]
+        );
+        if (perpDist <= 0.6 || winRoom?.type === 'bay') {
+          facade = winSeg.facadeId;
+        }
+      }
+    }
+
     return {
       id: c.id,
       name: c.name,
       roomId: c.room,
       roomIndex: roomIndexById.get(c.room) || 0,
       windowId: c.window_id || null,
+      facade,
+      sill,
       start: c.start,
       end: c.end,
       inwardNormal: [Number(inward[0].toFixed(5)), Number(inward[1].toFixed(5))],
@@ -529,6 +730,7 @@ export function buildHa3dHomeMetadata(norm) {
       axes: 'X=East,Y=Up,Z=South'
     },
     rooms: roomsMeta,
+    facades,
     openPassages,
     windows: windowsMeta,
     curtains: curtainsMeta,
@@ -542,27 +744,32 @@ export function buildHa3dHomeMetadata(norm) {
  * @returns {{ buffer: Buffer, hash8: string, metadata: object, stats: object }}
  */
 export function compileNormalizedToGlb(norm) {
+  const facades = assignExteriorFacades(norm.wallSegments);
   const matDefs = buildMaterialDefs(norm.wall.color);
   const floorsAcc = buildFloorsGroup(norm.rooms);
-  const { wallsAcc, openingsAcc } = buildWallsAndOpeningsGroups(norm);
+  const { wallsAcc, baseboardsAcc, doorsAcc, windowsAcc, glazingAcc } = buildWallsAndOpeningsGroups(norm);
   const furnitureAcc = new MeshAccumulator();
+  furnitureAcc.currentFacade = -1;
   for (const item of norm.furniture) {
     buildFurniturePreset(furnitureAcc, item);
   }
   const luminairesAcc = buildLuminairesGroup(norm.lights);
 
-  const groups = [
-    { name: 'BuildingFloors', acc: floorsAcc },
-    { name: 'BuildingWalls', acc: wallsAcc },
-    { name: 'BuildingOpenings', acc: openingsAcc },
-    { name: 'BuildingFurniture', acc: furnitureAcc },
-    { name: 'BuildingLuminaires', acc: luminairesAcc }
+  const leafGroups = [
+    { name: 'BuildingFloors', acc: floorsAcc, parent: 'root' },
+    { name: 'BuildingWalls', acc: wallsAcc, parent: 'root' },
+    { name: 'BuildingBaseboards', acc: baseboardsAcc, parent: 'root' },
+    { name: 'BuildingDoors', acc: doorsAcc, parent: 'openings' },
+    { name: 'BuildingWindows', acc: windowsAcc, parent: 'openings' },
+    { name: 'BuildingGlazing', acc: glazingAcc, parent: 'openings' },
+    { name: 'BuildingFurniture', acc: furnitureAcc, parent: 'root' },
+    { name: 'BuildingLuminaires', acc: luminairesAcc, parent: 'root' }
   ];
 
   // Collect used material keys deterministically
   const usedMatKeys = [];
   const matIndexByKey = new Map();
-  for (const g of groups) {
+  for (const g of leafGroups) {
     for (const [matKey, b] of g.acc.buckets.entries()) {
       if (b.indices.length > 0 && !matIndexByKey.has(matKey)) {
         matIndexByKey.set(matKey, usedMatKeys.length);
@@ -615,7 +822,9 @@ export function compileNormalizedToGlb(norm) {
     return viewIndex;
   }
 
-  for (const group of groups) {
+  const openingGroupNodeIndices = [];
+
+  for (const group of leafGroups) {
     const childNodeIndices = [];
 
     for (const [matKey, bucket] of group.acc.buckets.entries()) {
@@ -673,11 +882,23 @@ export function compileNormalizedToGlb(norm) {
         normF32[i] = fn;
       }
 
+      const facF32 = new Float32Array(vCount);
+      let minFac = Infinity;
+      let maxFac = -Infinity;
+      for (let i = 0; i < vCount; i++) {
+        const rawFac = Number.isFinite(bucket.facades?.[i]) ? bucket.facades[i] : -1;
+        const ff = Math.fround(rawFac);
+        facF32[i] = ff;
+        if (ff < minFac) minFac = ff;
+        if (ff > maxFac) maxFac = ff;
+      }
+
       const useU32 = vCount > 65535;
       const idxArr = useU32 ? new Uint32Array(bucket.indices) : new Uint16Array(bucket.indices);
 
       const posView = appendAlignedBuffer(Buffer.from(posF32.buffer, posF32.byteOffset, posF32.byteLength), 34962);
       const normView = appendAlignedBuffer(Buffer.from(normF32.buffer, normF32.byteOffset, normF32.byteLength), 34962);
+      const facView = appendAlignedBuffer(Buffer.from(facF32.buffer, facF32.byteOffset, facF32.byteLength), 34962);
       const idxView = appendAlignedBuffer(Buffer.from(idxArr.buffer, idxArr.byteOffset, idxArr.byteLength), 34963);
 
       const posAcc = accessors.length;
@@ -698,6 +919,16 @@ export function compileNormalizedToGlb(norm) {
         type: 'VEC3'
       });
 
+      const facAcc = accessors.length;
+      accessors.push({
+        bufferView: facView,
+        componentType: 5126, // FLOAT
+        count: vCount,
+        type: 'SCALAR',
+        min: [minFac],
+        max: [maxFac]
+      });
+
       const idxAcc = accessors.length;
       accessors.push({
         bufferView: idxView,
@@ -714,7 +945,8 @@ export function compileNormalizedToGlb(norm) {
           {
             attributes: {
               POSITION: posAcc,
-              NORMAL: normAcc
+              NORMAL: normAcc,
+              _FACADE: facAcc
             },
             indices: idxAcc,
             material: matIndexByKey.get(matKey),
@@ -739,7 +971,29 @@ export function compileNormalizedToGlb(norm) {
         name: group.name,
         children: childNodeIndices
       });
-      rootChildNodeIndices.push(groupNodeIndex);
+      if (group.parent === 'openings') {
+        openingGroupNodeIndices.push(groupNodeIndex);
+        // Place BuildingOpenings right where the first opening sub-group appears
+        if (openingGroupNodeIndices.length === 1) {
+          rootChildNodeIndices.push(-1); // placeholder replaced below
+        }
+      } else {
+        rootChildNodeIndices.push(groupNodeIndex);
+      }
+    }
+  }
+
+  if (openingGroupNodeIndices.length > 0) {
+    const openingsParentIdx = nodes.length;
+    nodes.push({
+      name: 'BuildingOpenings',
+      children: openingGroupNodeIndices
+    });
+    const slot = rootChildNodeIndices.indexOf(-1);
+    if (slot >= 0) {
+      rootChildNodeIndices[slot] = openingsParentIdx;
+    } else {
+      rootChildNodeIndices.push(openingsParentIdx);
     }
   }
 
@@ -747,12 +1001,12 @@ export function compileNormalizedToGlb(norm) {
   const binPad = (4 - (binBuffer.length % 4)) % 4;
   const binChunkData = binPad > 0 ? Buffer.concat([binBuffer, Buffer.alloc(binPad, 0x00)]) : binBuffer;
 
-  const metadata = buildHa3dHomeMetadata(norm);
+  const metadata = buildHa3dHomeMetadata(norm, facades);
 
   const gltfJson = {
     asset: {
       version: '2.0',
-      generator: 'ha-3d-floorplan-compiler/1.0.0'
+      generator: 'ha-3d-floorplan-compiler/1.1.0'
     },
     scene: 0,
     scenes: [

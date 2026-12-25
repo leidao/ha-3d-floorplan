@@ -1,0 +1,243 @@
+{
+  "schema_version": "1.0",
+  "meta": {
+    "title": "改善旗舰 · 142㎡ 南向大横厅四室两厅两卫",
+    "description": "142㎡ 改善型四房两厅两卫大平层：独立入户玄关柜+换鞋凳、6.8m 南向宽景客餐大横厅+双开景阳台、开放式西厨岛台+中厨 U 型橱柜、豪华主卧套房（步入式衣帽间+主卫+南飘窗）、南向长辈房、北向儿童房、独立书房及家政洗烘塔。"
+  },
+  "units": "m",
+  "north_deg": 0,
+  "wall": {
+    "height": 2.85,
+    "cut_height": 2.87,
+    "exterior_thickness": 0.24,
+    "interior_thickness": 0.12,
+    "color": "#f4eee3",
+    "baseboard_height": 0.075
+  },
+  "rooms": [
+    {
+      "id": "entry",
+      "name": "独立玄关",
+      "type": "corridor",
+      "floor_finish": "tile",
+      "declared_area": 4.84,
+      "polygon": [[5.4, 0.0], [7.6, 0.0], [7.6, 2.2], [5.4, 2.2]]
+    },
+    {
+      "id": "kitchen",
+      "name": "U型中厨",
+      "type": "kitchen",
+      "floor_finish": "tile",
+      "declared_area": 6.6,
+      "polygon": [[7.6, 0.0], [10.6, 0.0], [10.6, 2.2], [7.6, 2.2]]
+    },
+    {
+      "id": "living",
+      "name": "宽景大横厅",
+      "type": "living",
+      "floor_finish": "wood",
+      "declared_area": 40.8,
+      "polygon": [[3.8, 2.2], [10.6, 2.2], [10.6, 8.2], [3.8, 8.2]]
+    },
+    {
+      "id": "balcony",
+      "name": "双开景家政阳台",
+      "type": "balcony",
+      "floor_finish": "tile",
+      "declared_area": 11.56,
+      "polygon": [[3.8, 8.2], [10.6, 8.2], [10.6, 9.9], [3.8, 9.9]]
+    },
+    {
+      "id": "bedroom_kids",
+      "name": "儿童房",
+      "type": "bedroom",
+      "floor_finish": "wood",
+      "declared_area": 12.92,
+      "polygon": [[0.0, 0.0], [3.8, 0.0], [3.8, 3.4], [0.0, 3.4]]
+    },
+    {
+      "id": "bath_common",
+      "name": "公卫",
+      "type": "bath",
+      "floor_finish": "tile",
+      "declared_area": 6.08,
+      "polygon": [[0.0, 3.4], [3.8, 3.4], [3.8, 5.0], [0.0, 5.0]]
+    },
+    {
+      "id": "bedroom_elder",
+      "name": "南向长辈房",
+      "type": "bedroom",
+      "floor_finish": "wood",
+      "declared_area": 14.44,
+      "polygon": [[0.0, 5.0], [3.8, 5.0], [3.8, 8.8], [0.0, 8.8]]
+    },
+    {
+      "id": "study",
+      "name": "独立书房",
+      "type": "study",
+      "floor_finish": "walnut_wood",
+      "declared_area": 12.8,
+      "polygon": [[10.6, 0.0], [14.6, 0.0], [14.6, 3.2], [10.6, 3.2]]
+    },
+    {
+      "id": "closet_master",
+      "name": "步入衣帽间",
+      "type": "storage",
+      "floor_finish": "wood",
+      "declared_area": 3.96,
+      "polygon": [[10.6, 3.2], [12.4, 3.2], [12.4, 5.4], [10.6, 5.4]]
+    },
+    {
+      "id": "bath_master",
+      "name": "主卫",
+      "type": "bath",
+      "floor_finish": "stone",
+      "declared_area": 4.84,
+      "polygon": [[12.4, 3.2], [14.6, 3.2], [14.6, 5.4], [12.4, 5.4]]
+    },
+    {
+      "id": "bedroom_master",
+      "name": "主卧套房",
+      "type": "bedroom",
+      "floor_finish": "wood",
+      "declared_area": 14.4,
+      "polygon": [[10.6, 5.4], [14.6, 5.4], [14.6, 9.0], [10.6, 9.0]]
+    },
+    {
+      "id": "bay_master",
+      "name": "主卧南飘窗",
+      "type": "bay",
+      "floor_finish": "stone",
+      "sill_height": 0.48,
+      "declared_area": 1.69,
+      "polygon": [[11.3, 9.0], [13.9, 9.0], [13.9, 9.65], [11.3, 9.65]]
+    }
+  ],
+  "openings": [
+    { "id": "door_entry", "type": "door", "between": ["entry", "outside"], "edge": 0, "offset": 0.55, "width": 1.1, "swing_into": "outside", "hinge_side": "W" },
+    { "id": "open_entry_living", "type": "open", "between": ["entry", "living"], "offset": 0.25, "width": 1.7, "height": 2.75 },
+    { "id": "sliding_kitchen", "type": "sliding", "between": ["kitchen", "living"], "offset": 0.5, "width": 2.0, "height": 2.38 },
+    { "id": "sliding_balcony", "type": "sliding", "between": ["living", "balcony"], "offset": 1.0, "width": 4.8, "height": 2.42 },
+    { "id": "door_kids", "type": "door", "between": ["living", "bedroom_kids"], "offset": 0.15, "width": 0.85, "swing_into": "bedroom_kids", "hinge_side": "N" },
+    { "id": "door_bath_common", "type": "door", "between": ["living", "bath_common"], "offset": 0.4, "width": 0.8, "swing_into": "bath_common", "hinge_side": "N" },
+    { "id": "door_elder", "type": "door", "between": ["living", "bedroom_elder"], "offset": 0.35, "width": 0.9, "swing_into": "bedroom_elder", "hinge_side": "N" },
+    { "id": "door_study", "type": "door", "between": ["living", "study"], "offset": 0.1, "width": 0.8, "swing_into": "study", "hinge_side": "N" },
+    { "id": "door_master", "type": "door", "between": ["living", "bedroom_master"], "offset": 0.4, "width": 0.95, "swing_into": "bedroom_master", "hinge_side": "N" },
+    { "id": "open_master_closet", "type": "open", "between": ["bedroom_master", "closet_master"], "offset": 0.5, "width": 1.1, "height": 2.65 },
+    { "id": "door_bath_master", "type": "door", "between": ["bedroom_master", "bath_master"], "offset": 0.3, "width": 0.8, "swing_into": "bath_master", "hinge_side": "W" },
+    { "id": "win_balcony_south", "type": "french_window", "room": "balcony", "edge": 2, "offset": 0.5, "width": 5.8, "sill": 0.05, "height": 2.45 },
+    { "id": "win_master_bay", "type": "bay_window", "room": "bay_master", "edge": 2, "offset": 0.15, "width": 2.3, "sill": 0.5, "height": 1.72 },
+    { "id": "win_elder_south", "type": "window", "room": "bedroom_elder", "edge": 2, "offset": 0.8, "width": 2.2, "sill": 0.85, "height": 1.45 },
+    { "id": "win_kids_north", "type": "window", "room": "bedroom_kids", "edge": 0, "offset": 0.95, "width": 1.9, "sill": 0.88, "height": 1.38 },
+    { "id": "win_bath_common", "type": "window", "room": "bath_common", "edge": 3, "offset": 0.4, "width": 0.8, "sill": 1.15, "height": 1.0 },
+    { "id": "win_kitchen_north", "type": "window", "room": "kitchen", "edge": 0, "offset": 0.75, "width": 1.5, "sill": 0.95, "height": 1.25 },
+    { "id": "win_study_north", "type": "window", "room": "study", "edge": 0, "offset": 1.0, "width": 2.0, "sill": 0.85, "height": 1.4 },
+    { "id": "win_bath_master", "type": "window", "room": "bath_master", "edge": 1, "offset": 0.65, "width": 0.9, "sill": 1.15, "height": 1.05 }
+  ],
+  "furniture": [
+    { "id": "f_entry_shoe", "preset": "shoe_cabinet", "room": "entry", "x": 5.66, "y": 1.1, "against": "W", "width": 1.65, "depth": 0.38 },
+    { "id": "f_entry_bench", "preset": "entry_bench", "room": "entry", "x": 7.34, "y": 1.1, "against": "E", "width": 1.1, "depth": 0.38 },
+    { "id": "f_kitchen_u", "preset": "kitchen_u_counter", "room": "kitchen", "x": 8.75, "y": 0.82, "against": "N", "width": 2.05, "depth": 1.45 },
+    { "id": "f_kitchen_wall", "preset": "kitchen_wall_cabinet", "room": "kitchen", "x": 8.75, "y": 0.25, "against": "N", "width": 1.75, "elevation_m": 1.58 },
+    { "id": "f_kitchen_fridge", "preset": "fridge", "room": "kitchen", "x": 10.18, "y": 1.5, "against": "E", "width": 0.72, "depth": 0.65 },
+    { "id": "f_west_island", "preset": "kitchen_island", "room": "living", "x": 9.0, "y": 3.45, "rot_deg": 0, "width": 1.75, "depth": 0.82 },
+    { "id": "f_island_chair1", "preset": "chair", "room": "living", "x": 8.55, "y": 4.15, "facing": "N", "width": 0.44, "depth": 0.44 },
+    { "id": "f_island_chair2", "preset": "chair", "room": "living", "x": 9.45, "y": 4.15, "facing": "N", "width": 0.44, "depth": 0.44 },
+    { "id": "f_dining_sideboard", "preset": "sideboard_cabinet", "room": "living", "x": 4.65, "y": 2.48, "against": "N", "width": 1.55, "depth": 0.42 },
+    { "id": "f_dining_table", "preset": "dining_table_6", "room": "living", "x": 6.1, "y": 3.65, "rot_deg": 0, "width": 1.85, "depth": 0.88 },
+    { "id": "f_dining_c1", "preset": "chair", "room": "living", "x": 5.55, "y": 3.0, "facing": "S", "width": 0.44, "depth": 0.44 },
+    { "id": "f_dining_c2", "preset": "chair", "room": "living", "x": 6.1, "y": 3.0, "facing": "S", "width": 0.44, "depth": 0.44 },
+    { "id": "f_dining_c3", "preset": "chair", "room": "living", "x": 6.65, "y": 3.0, "facing": "S", "width": 0.44, "depth": 0.44 },
+    { "id": "f_dining_c4", "preset": "chair", "room": "living", "x": 5.55, "y": 4.3, "facing": "N", "width": 0.44, "depth": 0.44 },
+    { "id": "f_dining_c5", "preset": "chair", "room": "living", "x": 6.1, "y": 4.3, "facing": "N", "width": 0.44, "depth": 0.44 },
+    { "id": "f_dining_c6", "preset": "chair", "room": "living", "x": 6.65, "y": 4.3, "facing": "N", "width": 0.44, "depth": 0.44 },
+    { "id": "f_living_tv_wall", "preset": "tv_wall_cabinet", "room": "living", "x": 4.08, "y": 6.6, "against": "W", "width": 2.6, "depth": 0.42 },
+    { "id": "f_living_rug", "preset": "rug_rect", "room": "living", "x": 6.6, "y": 6.55, "width": 2.4, "depth": 2.7 },
+    { "id": "f_living_coffee", "preset": "coffee_table", "room": "living", "x": 6.6, "y": 6.55, "rot_deg": 90, "width": 1.25, "depth": 0.65 },
+    { "id": "f_living_sofa", "preset": "sofa_l_shape", "room": "living", "x": 8.55, "y": 6.55, "against": "E", "width": 2.8, "depth": 1.65 },
+    { "id": "f_living_ac", "preset": "ac_floor_unit", "room": "living", "x": 10.22, "y": 7.75, "rot_deg": 135 },
+    { "id": "f_balcony_tower", "preset": "washer_dryer_tower", "room": "balcony", "x": 10.18, "y": 8.65, "against": "E" },
+    { "id": "f_balcony_sink", "preset": "vanity", "room": "balcony", "x": 10.2, "y": 9.38, "against": "E", "width": 0.54, "depth": 0.52 },
+    { "id": "f_balcony_plant1", "preset": "plant_potted", "room": "balcony", "x": 4.35, "y": 9.35 },
+    { "id": "f_balcony_sofa", "preset": "sofa_3seat", "room": "balcony", "x": 5.8, "y": 9.35, "against": "S", "width": 1.5, "depth": 0.72 },
+    { "id": "f_master_bed", "preset": "bed_double", "room": "bedroom_master", "x": 13.42, "y": 7.25, "against": "E", "width": 1.85, "depth": 2.1 },
+    { "id": "f_master_ns1", "preset": "nightstand", "room": "bedroom_master", "x": 14.28, "y": 6.02, "against": "E" },
+    { "id": "f_master_ns2", "preset": "nightstand", "room": "bedroom_master", "x": 14.28, "y": 8.48, "against": "E" },
+    { "id": "f_master_ac", "preset": "ac_wall_unit", "room": "bedroom_master", "x": 14.4, "y": 8.35, "against": "E", "elevation_m": 2.28 },
+    { "id": "f_closet_w1", "preset": "wardrobe_full", "room": "closet_master", "x": 10.96, "y": 4.3, "against": "W", "width": 1.95, "depth": 0.56 },
+    { "id": "f_bay_cushion", "preset": "bay_window_cushion", "room": "bay_master", "x": 12.6, "y": 9.32, "against": "S", "width": 2.2, "depth": 0.55, "elevation_m": 0.48 },
+    { "id": "f_bath_m_shower", "preset": "shower_glass", "room": "bath_master", "x": 14.02, "y": 3.76, "against": "N", "width": 0.96, "depth": 0.96 },
+    { "id": "f_bath_m_vanity", "preset": "vanity", "room": "bath_master", "x": 13.0, "y": 3.55, "against": "N", "width": 0.92, "depth": 0.5 },
+    { "id": "f_bath_m_toilet", "preset": "toilet", "room": "bath_master", "x": 14.15, "y": 4.82, "against": "E" },
+    { "id": "f_elder_bed", "preset": "bed_double", "room": "bedroom_elder", "x": 1.18, "y": 7.05, "against": "W", "width": 1.75, "depth": 2.05 },
+    { "id": "f_elder_ns1", "preset": "nightstand", "room": "bedroom_elder", "x": 0.36, "y": 5.88, "against": "W" },
+    { "id": "f_elder_wardrobe", "preset": "wardrobe_sliding", "room": "bedroom_elder", "x": 1.65, "y": 5.38, "against": "N", "width": 1.85, "depth": 0.58 },
+    { "id": "f_elder_ac", "preset": "ac_wall_unit", "room": "bedroom_elder", "x": 0.22, "y": 8.15, "against": "W", "elevation_m": 2.25 },
+    { "id": "f_kids_bed", "preset": "bed_single", "room": "bedroom_kids", "x": 1.15, "y": 2.15, "against": "W", "width": 1.25, "depth": 2.0 },
+    { "id": "f_kids_desk", "preset": "desk", "room": "bedroom_kids", "x": 1.9, "y": 0.42, "against": "N", "width": 1.35, "depth": 0.58 },
+    { "id": "f_kids_chair", "preset": "chair", "room": "bedroom_kids", "x": 1.9, "y": 1.02, "facing": "N", "width": 0.44, "depth": 0.44 },
+    { "id": "f_kids_wardrobe", "preset": "wardrobe_full", "room": "bedroom_kids", "x": 3.42, "y": 1.05, "against": "E", "width": 1.75, "depth": 0.56 },
+    { "id": "f_kids_ac", "preset": "ac_wall_unit", "room": "bedroom_kids", "x": 0.22, "y": 0.9, "against": "W", "elevation_m": 2.25 },
+    { "id": "f_study_bookcase", "preset": "study_bookcase", "room": "study", "x": 14.34, "y": 1.6, "against": "E", "width": 2.4, "depth": 0.36 },
+    { "id": "f_study_desk", "preset": "desk", "room": "study", "x": 12.4, "y": 1.55, "facing": "W", "width": 1.5, "depth": 0.65 },
+    { "id": "f_study_chair", "preset": "chair", "room": "study", "x": 13.05, "y": 1.55, "facing": "W", "width": 0.48, "depth": 0.48 },
+    { "id": "f_bath_c_shower", "preset": "shower_glass", "room": "bath_common", "x": 0.56, "y": 4.44, "rot_deg": -90, "width": 0.96, "depth": 0.96 },
+    { "id": "f_bath_c_toilet", "preset": "toilet", "room": "bath_common", "x": 1.65, "y": 3.82, "against": "N" },
+    { "id": "f_bath_c_vanity", "preset": "vanity", "room": "bath_common", "x": 2.65, "y": 3.74, "against": "N", "width": 0.92, "depth": 0.5 }
+  ],
+  "lights": [
+    { "id": "light_entry_spot", "name": "玄关迎宾射灯", "room": "entry", "kind": "spot", "position": [6.5, 2.75, 1.1], "target": [6.5, 0.0, 1.1], "kelvin": 3300, "intensity": 0.95, "range": 3.6, "angle": 0.82 },
+    { "id": "light_living_main", "name": "大横厅主吸顶灯", "room": "living", "kind": "ceiling", "position": [6.8, 2.75, 6.5], "kelvin": 3100, "intensity": 1.22, "range": 6.8, "bounce": 0.92 },
+    { "id": "light_living_cove", "name": "大横厅回字微光灯带", "room": "living", "kind": "strip", "position": [7.2, 2.72, 5.2], "span": [4.3, 2.7, 10.1, 7.7], "kelvin": 2850, "intensity": 0.98, "range": 6.2, "bounce": 0.82 },
+    { "id": "light_dining_pendant", "name": "餐厅悬浮吊灯", "room": "living", "kind": "spot", "position": [6.1, 2.6, 3.65], "target": [6.1, 0.75, 3.65], "kelvin": 2900, "intensity": 1.08, "range": 4.6, "angle": 0.8 },
+    { "id": "light_island_spot", "name": "西厨岛台射灯", "room": "living", "kind": "spot", "position": [9.0, 2.68, 3.45], "target": [9.0, 0.9, 3.45], "kelvin": 3200, "intensity": 0.98, "range": 4.0, "angle": 0.75 },
+    { "id": "light_kitchen_main", "name": "U型中厨平板灯", "room": "kitchen", "kind": "ceiling", "position": [9.1, 2.75, 1.1], "kelvin": 4200, "intensity": 1.02, "range": 4.2 },
+    { "id": "light_balcony_main", "name": "宽景阳台吸顶灯", "room": "balcony", "kind": "ceiling", "position": [7.2, 2.75, 9.05], "kelvin": 3200, "intensity": 0.95, "range": 5.2 },
+    { "id": "light_master_main", "name": "主卧套房主灯", "room": "bedroom_master", "kind": "ceiling", "position": [12.6, 2.75, 7.2], "kelvin": 2850, "intensity": 1.12, "range": 5.2, "bounce": 0.88 },
+    { "id": "light_closet_spot", "name": "步入衣帽间筒灯", "room": "closet_master", "kind": "spot", "position": [11.6, 2.75, 4.3], "target": [11.2, 0.5, 4.3], "kelvin": 3500, "intensity": 0.9, "range": 3.4 },
+    { "id": "light_elder_main", "name": "长辈房吸顶灯", "room": "bedroom_elder", "kind": "ceiling", "position": [1.9, 2.75, 6.9], "kelvin": 3000, "intensity": 1.06, "range": 5.0 },
+    { "id": "light_kids_main", "name": "儿童房护眼主灯", "room": "bedroom_kids", "kind": "ceiling", "position": [1.9, 2.75, 1.7], "kelvin": 3600, "intensity": 1.05, "range": 4.8 },
+    { "id": "light_study_lamp", "name": "书房阅读落地灯", "room": "study", "kind": "lamp", "position": [11.2, 1.5, 0.65], "target": [12.4, 0.75, 1.55], "kelvin": 3500, "intensity": 0.96, "range": 4.4 }
+  ],
+  "curtains": [
+    {
+      "id": "curtain_balcony_wide",
+      "name": "宽景阳台双开电动纱帘",
+      "room": "balcony",
+      "window_id": "win_balcony_south",
+      "start": [4.35, 9.75],
+      "end": [10.05, 9.75],
+      "bottom": 0.04,
+      "top": 2.6,
+      "mode": "double",
+      "color": "#ddd4c7",
+      "open_fraction": 0.62
+    },
+    {
+      "id": "curtain_master_bay",
+      "name": "主卧飘窗电动遮光帘",
+      "room": "bedroom_master",
+      "window_id": "win_master_bay",
+      "start": [11.25, 8.88],
+      "end": [13.95, 8.88],
+      "bottom": 0.48,
+      "top": 2.58,
+      "mode": "double",
+      "color": "#c9beb3",
+      "open_fraction": 0.5
+    },
+    {
+      "id": "curtain_elder_south",
+      "name": "长辈房电动布帘",
+      "room": "bedroom_elder",
+      "window_id": "win_elder_south",
+      "start": [0.75, 8.65],
+      "end": [3.05, 8.65],
+      "bottom": 0.8,
+      "top": 2.58,
+      "mode": "double",
+      "color": "#d7cfc2",
+      "open_fraction": 0.55
+    }
+  ]
+}

@@ -1,21 +1,33 @@
 /**
- * <ha-3d-home-card> Custom Lovelace Card for Home Assistant (2025.1+ / 2026 Marketplace).
+ * <ha-3d-home-card> Flagship v1.1 Custom Lovelace Card for Home Assistant (2025.1+ / 2026 Marketplace).
  *
- * Security & UX Guarantees:
- *   - 100% XSS-safe DOM updates (strictly createElement + textContent; zero dynamic innerHTML).
- *   - Adaptive subtraction UI: sensors/climates/curtains render ONLY when explicitly bound;
- *     never renders "--°C", "unavailable", or empty curtain placeholders.
- *   - Physical wall-switch `fallback` anti-freeze: when a smart light goes `unavailable` due to
- *     wall power cut, seamlessly falls back to its bound `switch.*` power state with a clear
- *     "仅确认供电 · 调光待灯带上线" notice.
- *   - Dynamic climate `target_temp_step` (0.5°C vs 1°C) & automatic stepper disable in `off` / `fan_only`.
- *   - Cover `supported_features` bitmask (OPEN=1, CLOSE=2, SET_POSITION=4, STOP=8) & honest
- *     reported `current_position` readout (never fakes arrival before entity reports).
- *   - Optimistic state + 85ms coalescing service debounce so rapid 5x taps settle cleanly.
- *   - Zero trackers, zero vehicle telemetry, zero hardcoded electricity tariffs.
+ * Modular Architecture:
+ *   - `themes.js`: 6 data-driven original MIT themes (`warm-ivory`, `midnight-gold`, `dusk-aurora`, `mint-fresh`, `obsidian-pro`, `glass-minimal` + `auto`)
+ *   - `hotspots.js`: Semantic circular room vector hotspots + 2D screen-space repulsion + optional temp/humidity layer
+ *   - `tab-devices.js`: Sticky room quick-switch bar + 1-row lightweight status pills (zero search input) + collapsible groups
+ *   - `device-drawer.js`: Right full-height slide-over drawer (`控制 | 历史 | 设置` + 5 pragmatic scenes secondary confirmation)
+ *   - `tab-energy.js`: Strictly on-demand whole-home energy view (auto-hides when `bindings.energy` is unconfigured)
  */
 import { createFloorplanViewer } from '../engine/index.js';
 import { CARD_STYLES } from './styles.js';
+import {
+  el,
+  parseDeviceBinding,
+  loadFavoriteEntities,
+  saveFavoriteEntities
+} from './dom.js';
+import { THEME_IDS, THEMES, resolveTheme, applyThemeVars } from './themes.js';
+import { renderRoomHotspots } from './hotspots.js';
+import { renderDevicesTab } from './tab-devices.js';
+import {
+  PRAGMATIC_SCENES,
+  resolveMappedSceneEntity,
+  filterPragmaticScenes,
+  createDeviceDrawerController
+} from './device-drawer.js';
+import { hasValidEnergyBindings, renderEnergyTab } from './tab-energy.js';
+
+export { parseDeviceBinding };
 
 const COLOR_BRIGHTNESS_MODES = new Set([
   'brightness',
@@ -37,40 +49,20 @@ const HVAC_MODE_LABELS = {
   heat_cool: '冷暖'
 };
 
-// Home Assistant CoverEntityFeature bitmask flags
 export const COVER_FEATURE_OPEN = 1;
 export const COVER_FEATURE_CLOSE = 2;
 export const COVER_FEATURE_SET_POSITION = 4;
 export const COVER_FEATURE_STOP = 8;
 
-function el(tag, className = '', text = null) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== null && text !== undefined) {
-    node.textContent = String(text);
-  }
-  return node;
-}
+const BaseHtmlElement = typeof HTMLElement !== 'undefined' ? HTMLElement : class {};
 
-export function parseDeviceBinding(raw) {
-  if (!raw) return { entity: null, fallback: null, name: null };
-  if (typeof raw === 'string') return { entity: raw, fallback: null, name: null };
-  if (typeof raw === 'object') {
-    return {
-      entity: typeof raw.entity === 'string' ? raw.entity : null,
-      fallback: typeof raw.fallback === 'string' ? raw.fallback : null,
-      name: typeof raw.name === 'string' ? raw.name : null
-    };
-  }
-  return { entity: null, fallback: null, name: null };
-}
-
-export class Ha3dHomeCard extends HTMLElement {
+export class Ha3dHomeCard extends BaseHtmlElement {
   static getStubConfig() {
     return {
       title: '三维家居概览',
       model_url: '/local/ha-3d-home/floorplan.demo.glb',
-      default_camera: 'axon',
+      default_camera: 'top',
+      theme: 'warm-ivory',
       bindings: {
         lights: {},
         switches: {},
@@ -87,13 +79,30 @@ export class Ha3dHomeCard extends HTMLElement {
         { name: 'title', selector: { text: {} } },
         { name: 'model_url', required: true, selector: { text: {} } },
         {
+          name: 'theme',
+          selector: {
+            select: {
+              mode: 'dropdown',
+              options: [
+                { value: 'warm-ivory', label: '暖米白居家 (Warm Ivory)' },
+                { value: 'midnight-gold', label: '深邃夜景流金 (Midnight Gold)' },
+                { value: 'dusk-aurora', label: '暮紫星光玻璃 (Dusk Aurora)' },
+                { value: 'mint-fresh', label: '清新薄荷奶绿 (Mint Fresh)' },
+                { value: 'obsidian-pro', label: '暗黑高密度控制台 (Obsidian Pro)' },
+                { value: 'glass-minimal', label: '极简清透白 (Glass Minimal)' },
+                { value: 'auto', label: '跟随系统明暗 (Auto)' }
+              ]
+            }
+          }
+        },
+        {
           name: 'default_camera',
           selector: {
             select: {
               mode: 'dropdown',
               options: [
-                { value: 'axon', label: '三维轴测旋转 (Axon)' },
-                { value: 'top', label: '平面微倾俯视 (Top)' }
+                { value: 'top', label: '清爽高角俯视 (Top)' },
+                { value: 'axon', label: '三维自由旋转 (Axon)' }
               ]
             }
           }
@@ -117,29 +126,56 @@ export class Ha3dHomeCard extends HTMLElement {
     this._hass = null;
     this._viewer = null;
     this._viewerLoadToken = 0;
+
+    // Navigation & View States
+    this._activeTab = 'overview'; // 'overview' | 'devices' | 'energy'
     this._selectedRoomId = 'all';
-    this._briefCollapsed = false;
+    this._devicesRoomFilter = 'all';
+    this._devicesStatusFilter = 'all';
+    this._collapsedRooms = new Set();
+    this._favorites = loadFavoriteEntities();
+    this._selectedEnergyDayIdx = 13;
+    this._envBreakdownExpanded = false;
+    this._showHotspots = true;
+    this._showEnvLayer = false;
+    this._isFullscreen = false;
+    this._themeOverride = null;
+
+    this._latestProjectedRooms = [];
     this._configErrorMsg = '';
     this._engineNoticeMsg = '';
     this._wsDisconnected = false;
     this._customNowMs = null;
 
-    // Optimistic UI overrides (for lights/switches/climates) & coalesced service call timers
-    this._optimistic = new Map(); // entityId -> { state, attributes, expiresAt }
-    this._pendingCovers = new Map(); // entityId -> { targetPos, label, initialPos, expiresAt }
-    this._debounceTimers = new Map(); // key -> timeoutId
-    this._lastDrawerSignature = '';
+    // Optimistic UI overrides & coalesced service call timers
+    this._optimistic = new Map();
+    this._pendingCovers = new Map();
+    this._debounceTimers = new Map();
+    this._lastOverviewSig = '';
+    this._lastScenesSig = '';
+
+    this._onKeyDownEsc = (ev) => {
+      if (ev.key === 'Escape') {
+        if (this._drawerCtrl?.isOpen()) {
+          this._drawerCtrl.close();
+        } else if (this._isFullscreen) {
+          this._toggleFullscreen(false);
+        }
+      }
+    };
 
     this._buildStaticDom();
   }
 
   connectedCallback() {
+    window.addEventListener('keydown', this._onKeyDownEsc);
     if (this._config && !this._viewer && !this._configErrorMsg) {
       this._mountViewer();
     }
   }
 
   disconnectedCallback() {
+    window.removeEventListener('keydown', this._onKeyDownEsc);
     for (const timer of this._debounceTimers.values()) {
       clearTimeout(timer);
     }
@@ -148,21 +184,21 @@ export class Ha3dHomeCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 7;
+    return 8;
   }
 
   getGridOptions() {
     return {
       columns: 12,
       min_columns: 6,
-      rows: 7,
-      min_rows: 5
+      rows: 8,
+      min_rows: 6
     };
   }
 
   setConfig(rawConfig) {
     if (!rawConfig || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
-      this._config = { title: '三维家居概览', bindings: {} };
+      this._config = { title: '三维家居概览', theme: 'warm-ivory', bindings: {} };
       this._sidecarSignature = '';
       this._configErrorMsg = '卡片配置格式无效，请检查 YAML 或可视化配置项。';
       this._destroyViewer();
@@ -184,18 +220,28 @@ export class Ha3dHomeCard extends HTMLElement {
     }
     this._sidecarSignature = nextSidecarSig;
 
+    const configuredTheme = rawConfig.theme || rawConfig.bindings?.theme || 'warm-ivory';
+    this._showHotspots = rawConfig.show_room_pins !== false;
+
     this._config = {
       title: typeof rawConfig.title === 'string' && rawConfig.title.trim() ? rawConfig.title.trim() : '三维家居概览',
       model_url: typeof rawConfig.model_url === 'string' ? rawConfig.model_url.trim() : '',
       model_buffer: rawConfig.model_buffer || null,
       sidecar_metadata: rawConfig.sidecar_metadata || null,
-      default_camera: rawConfig.default_camera === 'top' ? 'top' : 'axon',
+      // Default camera upgraded to clean high-angle 'top' plan view!
+      default_camera: rawConfig.default_camera === 'axon' ? 'axon' : 'top',
+      theme: configuredTheme,
       low_power: Boolean(rawConfig.low_power),
       motion_enabled: rawConfig.motion_enabled !== false,
-      weather_entity: rawConfig.weather_entity || rawConfig.bindings?.weather || null,
-      show_room_pins: rawConfig.show_room_pins !== false,
+      weather_entity: rawConfig.weather_entity || rawConfig.bindings?.weather_entity || rawConfig.bindings?.weather || null,
+      show_room_pins: this._showHotspots,
       bindings: this._normalizeBindings(rawConfig.bindings, rawConfig.weather_entity)
     };
+
+    // If current tab is 'energy' but new config has no energy entities, gracefully return to 'overview'
+    if (this._activeTab === 'energy' && !hasValidEnergyBindings(this._config.bindings)) {
+      this._activeTab = 'overview';
+    }
 
     if (!this._config.model_url && !this._config.model_buffer) {
       this._configErrorMsg = '尚未配置有效的 3D 户型模型地址 (model_url)，请在卡片设置中填写 /local/... 路径。';
@@ -208,6 +254,11 @@ export class Ha3dHomeCard extends HTMLElement {
     this._configErrorMsg = '';
     this._engineNoticeMsg = '';
     this._selectedRoomId = 'all';
+    this._devicesRoomFilter = 'all';
+    this._devicesStatusFilter = 'all';
+    this._drawerCtrl?.close();
+
+    this._applyActiveTheme();
 
     if (
       !this._viewer ||
@@ -218,9 +269,12 @@ export class Ha3dHomeCard extends HTMLElement {
     ) {
       if (this.isConnected) {
         this._mountViewer();
+      } else {
+        this._renderAllUi(true);
       }
     } else {
       this._viewer.setBindings(this._config.bindings);
+      this._viewer.setActive(this._activeTab === 'overview');
       this._renderAllUi(true);
     }
   }
@@ -232,6 +286,7 @@ export class Ha3dHomeCard extends HTMLElement {
       this._wsDisconnected = disconnected;
     }
 
+    this._applyActiveTheme();
     this._reconcileOptimisticWithHass();
     this._reconcilePendingCoversWithHass();
     const mergedStates = this._getEffectiveStates();
@@ -252,6 +307,31 @@ export class Ha3dHomeCard extends HTMLElement {
     return this._hass;
   }
 
+  setTheme(themeId) {
+    this._themeOverride = themeId || null;
+    this._applyActiveTheme();
+    this._renderAllUi(true);
+  }
+
+  getTheme() {
+    return this._resolveEffectiveTheme().id;
+  }
+
+  setActiveTab(tabId) {
+    const hasEnergy = hasValidEnergyBindings(this._config?.bindings);
+    const allowed = hasEnergy ? ['overview', 'devices', 'energy'] : ['overview', 'devices'];
+    if (!allowed.includes(tabId)) return;
+    if (this._activeTab === tabId) return;
+
+    this._activeTab = tabId;
+    this._syncTabVisibilityAndLifecycle();
+    this._renderAllUi(true);
+  }
+
+  getActiveTab() {
+    return this._activeTab;
+  }
+
   setSimulatedTime(nowMs) {
     this._customNowMs = Number.isFinite(nowMs) ? nowMs : null;
     if (this._viewer) {
@@ -269,6 +349,25 @@ export class Ha3dHomeCard extends HTMLElement {
     return this._viewer;
   }
 
+  _resolveEffectiveTheme() {
+    const rawId = this._themeOverride || this._config?.theme || 'warm-ivory';
+    return resolveTheme(rawId, this._hass);
+  }
+
+  _applyActiveTheme() {
+    const themeDef = this._resolveEffectiveTheme();
+    applyThemeVars(this, themeDef);
+    if (this._shellEl) {
+      this._shellEl.setAttribute('data-theme', themeDef.id);
+    }
+    if (this._viewer) {
+      this._viewer.setThemeVisuals({
+        wallCapHex: themeDef.wallCapHex,
+        exposure: themeDef.exposure
+      });
+    }
+  }
+
   _normalizeBindings(raw = {}, topWeather = null) {
     const b = raw && typeof raw === 'object' ? raw : {};
     return {
@@ -277,13 +376,13 @@ export class Ha3dHomeCard extends HTMLElement {
       curtains: b.curtains && typeof b.curtains === 'object' ? { ...b.curtains } : {},
       climates: b.climates && typeof b.climates === 'object' ? { ...b.climates } : {},
       sensors: b.sensors && typeof b.sensors === 'object' ? { ...b.sensors } : {},
-      weather: topWeather || b.weather || null
+      room_sensors: b.room_sensors && typeof b.room_sensors === 'object' ? { ...b.room_sensors } : {},
+      scenes: b.scenes || null,
+      energy: b.energy && typeof b.energy === 'object' ? { ...b.energy } : null,
+      weather: topWeather || b.weather_entity || b.weather || null
     };
   }
 
-  /**
-   * Resolve a bound light/switch slot taking physical wall-switch `fallback` into account.
-   */
   _resolveLightBindingState(rawSpec, states) {
     const spec = parseDeviceBinding(rawSpec);
     const primarySt = spec.entity ? states[spec.entity] : null;
@@ -331,76 +430,252 @@ export class Ha3dHomeCard extends HTMLElement {
     styleEl.textContent = CARD_STYLES;
 
     this._shellEl = el('div', 'card-shell');
+    this._shellEl.setAttribute('data-testid', 'card-shell');
 
+    // WebSocket disconnect light banner
     this._wsBannerEl = el('div', 'banner-bar');
     this._wsBannerEl.hidden = true;
     this._wsBannerEl.setAttribute('data-testid', 'ws-reconnect-banner');
-    const wsDot = el('span', 'banner-dot');
-    this._wsBannerText = el('span', '', '连接已断开，正在自动重连 Home Assistant…');
-    this._wsBannerEl.append(wsDot, this._wsBannerText);
+    this._wsBannerEl.append(
+      el('span', 'banner-dot'),
+      el('span', '', '连接已断开，正在自动重连 Home Assistant…')
+    );
 
-    const headerEl = el('div', 'top-header');
-    const titleWrap = el('div', 'title-wrap');
+    // Responsive Non-Clipping Top Bar
+    const headerEl = el('header', 'top-header');
+    headerEl.setAttribute('data-testid', 'top-header');
+
+    const leftWrap = el('div', 'header-left');
     this._titleEl = el('h2', 'card-title', '三维家居概览');
-    titleWrap.append(this._titleEl);
+    this._skyPillEl = el('span', 'pill', '柔和自然光');
+    this._skyPillEl.setAttribute('data-testid', 'pill-sky');
+    leftWrap.append(this._titleEl, this._skyPillEl);
 
-    this._briefToggleBtn = el('button', 'brief-toggle-btn', '收起简报');
-    this._briefToggleBtn.type = 'button';
-    this._briefToggleBtn.addEventListener('click', () => {
-      this._briefCollapsed = !this._briefCollapsed;
-      this._briefRowEl.hidden = this._briefCollapsed;
-      this._briefToggleBtn.textContent = this._briefCollapsed ? '展开简报' : '收起简报';
-    });
+    this._desktopNavEl = el('nav', 'header-center-nav');
+    this._desktopNavEl.setAttribute('role', 'tablist');
+    this._desktopNavEl.setAttribute('data-testid', 'desktop-tab-nav');
 
-    headerEl.append(titleWrap, this._briefToggleBtn);
-
-    this._briefRowEl = el('div', 'brief-row');
+    this._briefRowEl = el('div', 'header-right-pills');
     this._briefRowEl.setAttribute('data-testid', 'briefing-bar');
 
-    const stageWrap = el('div', 'stage-wrap');
+    headerEl.append(leftWrap, this._desktopNavEl, this._briefRowEl);
+
+    // --- Tab 1: 3D Overview (Keep-Alive DOM) ---
+    this._tabOverviewEl = el('div', 'tab-panel-overview');
+    this._tabOverviewEl.setAttribute('data-tab-panel', 'overview');
+
+    const overviewGrid = el('div', 'overview-layout');
+
+    // Left 64%: Locked-Height 3D Stage
+    this._stageWrapEl = el('div', 'stage-wrap');
+    this._stageWrapEl.setAttribute('data-testid', 'stage-wrap');
     this._canvasHostEl = el('div', 'canvas-host');
     this._pinLayerEl = el('div', 'room-pin-layer');
+    this._pinLayerEl.setAttribute('data-testid', 'room-hotspot-layer');
 
     this._noticeToastEl = el('div', 'notice-toast');
     this._noticeToastEl.setAttribute('data-testid', 'degraded-notice');
     this._noticeToastEl.hidden = true;
 
     const controlsWrap = el('div', 'stage-controls');
-    const camGroup = el('div', 'ctrl-group');
-    this._btnAxon = el('button', 'ctrl-btn', '三维');
-    this._btnAxon.type = 'button';
-    this._btnAxon.setAttribute('data-camera', 'axon');
-    this._btnAxon.addEventListener('click', () => this._switchCamera('axon'));
 
+    const leftCluster = el('div', 'ctrl-cluster');
+    const camGroup = el('div', 'ctrl-group');
     this._btnTop = el('button', 'ctrl-btn', '俯视');
     this._btnTop.type = 'button';
     this._btnTop.setAttribute('data-camera', 'top');
     this._btnTop.addEventListener('click', () => this._switchCamera('top'));
-    camGroup.append(this._btnAxon, this._btnTop);
 
-    const wallGroup = el('div', 'ctrl-group');
-    this._btnWall = el('button', 'ctrl-btn', '半透墙');
-    this._btnWall.type = 'button';
-    this._btnWall.addEventListener('click', () => {
+    this._btnAxon = el('button', 'ctrl-btn', '三维');
+    this._btnAxon.type = 'button';
+    this._btnAxon.setAttribute('data-camera', 'axon');
+    this._btnAxon.addEventListener('click', () => this._switchCamera('axon'));
+    camGroup.append(this._btnTop, this._btnAxon);
+    leftCluster.append(camGroup);
+
+    const rightCluster = el('div', 'ctrl-cluster');
+    const layerGroup = el('div', 'ctrl-group');
+
+    this._btnWallCutaway = el('button', 'ctrl-btn');
+    this._btnWallCutaway.type = 'button';
+    this._btnWallCutaway.setAttribute('data-testid', 'toggle-smart-cutaway');
+    this._btnWallCutaway.title = '三维旋转视角下自动降矮遮挡视线的前景外墙';
+    this._wallTxtFull = el('span', 'ctrl-txt-full', '墙体:智能剖切');
+    this._wallTxtShort = el('span', 'ctrl-txt-short', '剖切');
+    this._btnWallCutaway.append(this._wallTxtFull, this._wallTxtShort);
+    this._btnWallCutaway.addEventListener('click', () => {
       if (!this._viewer) return;
-      const next = this._viewer.getWallMode() === 'solid' ? 'transparent' : 'solid';
+      const next = this._viewer.getWallMode() === 'smart' ? 'full' : 'smart';
       this._viewer.setWalls(next);
-      this._btnWall.setAttribute('aria-pressed', String(next === 'transparent'));
+      this._syncStageButtons();
     });
-    wallGroup.append(this._btnWall);
 
-    controlsWrap.append(camGroup, wallGroup);
-    stageWrap.append(this._canvasHostEl, this._pinLayerEl, this._noticeToastEl, controlsWrap);
+    this._btnPinsToggle = el('button', 'ctrl-btn', '标记');
+    this._btnPinsToggle.type = 'button';
+    this._btnPinsToggle.setAttribute('data-testid', 'toggle-room-hotspots');
+    this._btnPinsToggle.addEventListener('click', () => {
+      this._showHotspots = !this._showHotspots;
+      this._syncStageButtons();
+      this._updateRoomPins(this._latestProjectedRooms);
+    });
 
-    this._drawerEl = el('div', 'drawer-section');
-    this._drawerEl.setAttribute('data-testid', 'device-drawer');
+    this._btnEnvLayer = el('button', 'ctrl-btn');
+    this._btnEnvLayer.type = 'button';
+    this._btnEnvLayer.setAttribute('data-testid', 'toggle-env-layer');
+    this._btnEnvLayer.append(el('span', 'ctrl-txt-full', '温湿层'), el('span', 'ctrl-txt-short', '温湿'));
+    this._btnEnvLayer.addEventListener('click', () => {
+      this._showEnvLayer = !this._showEnvLayer;
+      this._syncStageButtons();
+      this._updateRoomPins(this._latestProjectedRooms);
+    });
+
+    this._btnFullscreen = el('button', 'ctrl-btn');
+    this._btnFullscreen.type = 'button';
+    this._btnFullscreen.setAttribute('data-testid', 'toggle-fullscreen-3d');
+    this._fsTxtFull = el('span', 'ctrl-txt-full', '全屏 3D');
+    this._fsTxtShort = el('span', 'ctrl-txt-short', '全屏');
+    this._btnFullscreen.append(this._fsTxtFull, this._fsTxtShort);
+    this._btnFullscreen.addEventListener('click', () => this._toggleFullscreen(!this._isFullscreen));
+
+    layerGroup.append(this._btnWallCutaway, this._btnPinsToggle, this._btnEnvLayer, this._btnFullscreen);
+    rightCluster.append(layerGroup);
+
+    controlsWrap.append(leftCluster, rightCluster);
+    this._stageWrapEl.append(this._canvasHostEl, this._pinLayerEl, this._noticeToastEl, controlsWrap);
+
+    // Right 36%: Home Overview Sidebar
+    const sidebarEl = el('div', 'overview-sidebar');
+    sidebarEl.setAttribute('data-testid', 'overview-sidebar');
+
+    this._healthBarEl = el('button', 'health-alert-bar');
+    this._healthBarEl.type = 'button';
+    this._healthBarEl.hidden = true;
+    this._healthBarEl.setAttribute('data-testid', 'health-alert-bar');
+    this._healthBarEl.addEventListener('click', () => {
+      this._devicesRoomFilter = 'all';
+      this._devicesStatusFilter = 'offline';
+      this.setActiveTab('devices');
+    });
+
+    this._envCardEl = el('div', 'env-split-card');
+    this._envCardEl.hidden = true;
+    this._envCardEl.setAttribute('data-testid', 'env-split-card');
+    this._envCardEl.addEventListener('click', () => {
+      this._envBreakdownExpanded = !this._envBreakdownExpanded;
+      this._renderEnvCard();
+    });
+
+    // Pragmatic Quick Scenes (dynamically pruned by bound device domains)
+    this._scenesBlockEl = el('div', 'scenes-block');
+    this._scenesBlockEl.setAttribute('data-testid', 'pragmatic-scenes-block');
+    const scenesHead = el('div', 'sidebar-sec-head');
+    scenesHead.append(el('span', 'sidebar-sec-title', '快捷场景'));
+    this._scenesRowEl = el('div', 'scenes-row');
+    this._scenesRowEl.setAttribute('data-testid', 'pragmatic-scenes-row');
+    this._scenesBlockEl.append(scenesHead, this._scenesRowEl);
+
+    // Quick Room/Favorite Device Section
+    const quickSecHead = el('div', 'sidebar-sec-head');
+    this._quickSecTitleEl = el('span', 'sidebar-sec-title', '快捷设备控制');
+    this._jumpToDevicesBtn = el('button', 'jump-link-btn', '全部设备 ›');
+    this._jumpToDevicesBtn.type = 'button';
+    this._jumpToDevicesBtn.setAttribute('data-testid', 'jump-to-devices-tab');
+    this._jumpToDevicesBtn.addEventListener('click', () => {
+      this._devicesRoomFilter = this._selectedRoomId || 'all';
+      this._devicesStatusFilter = 'all';
+      this.setActiveTab('devices');
+    });
+    quickSecHead.append(this._quickSecTitleEl, this._jumpToDevicesBtn);
+
     this._roomTabsEl = el('div', 'room-tabs');
     this._roomTabsEl.setAttribute('role', 'tablist');
     this._deviceGridEl = el('div', 'device-grid');
-    this._drawerEl.append(this._roomTabsEl, this._deviceGridEl);
+    this._deviceGridEl.setAttribute('data-testid', 'device-drawer');
 
-    this._shellEl.append(this._wsBannerEl, headerEl, this._briefRowEl, stageWrap, this._drawerEl);
+    sidebarEl.append(
+      this._healthBarEl,
+      this._envCardEl,
+      this._scenesBlockEl,
+      quickSecHead,
+      this._roomTabsEl,
+      this._deviceGridEl
+    );
+
+    overviewGrid.append(this._stageWrapEl, sidebarEl);
+    this._tabOverviewEl.append(overviewGrid);
+
+    // --- Tab 2: Devices Control (Keep-Alive DOM) ---
+    this._tabDevicesEl = el('div', 'tab-panel-devices');
+    this._tabDevicesEl.hidden = true;
+    this._tabDevicesEl.setAttribute('data-tab-panel', 'devices');
+
+    // --- Tab 3: Whole-Home Energy (Keep-Alive DOM, On-Demand) ---
+    this._tabEnergyEl = el('div', 'tab-panel-energy');
+    this._tabEnergyEl.hidden = true;
+    this._tabEnergyEl.setAttribute('data-tab-panel', 'energy');
+
+    // Mobile Floating Bottom Tab Bar (<768px)
+    this._mobileNavEl = el('nav', 'mobile-bottom-nav');
+    this._mobileNavEl.setAttribute('role', 'tablist');
+    this._mobileNavEl.setAttribute('data-testid', 'mobile-bottom-nav');
+
+    // Right Slide-Over Detail & Scene Confirmation Drawer
+    this._drawerCtrl = createDeviceDrawerController({
+      hostShellEl: this._shellEl,
+      onClose: () => {
+        // Keep room/status filters and scroll positions 100% intact
+      },
+      renderDeviceControlBody: (item) => this._buildDeviceTile(item, { insideDrawer: true }),
+      isFavorite: (entityId) => this._favorites.has(entityId),
+      onToggleFavorite: (entityId) => {
+        if (this._favorites.has(entityId)) {
+          this._favorites.delete(entityId);
+        } else {
+          this._favorites.add(entityId);
+        }
+        saveFavoriteEntities(this._favorites);
+        this._renderAllUi(true);
+      },
+      getHass: () => this._hass,
+      getNowMs: () => this._customNowMs ?? Date.now(),
+      onConfirmScene: (sceneId) => this._executePragmaticScene(sceneId)
+    });
+
+    this._shellEl.append(
+      this._wsBannerEl,
+      headerEl,
+      this._tabOverviewEl,
+      this._tabDevicesEl,
+      this._tabEnergyEl,
+      this._mobileNavEl,
+      this._drawerCtrl.backdropEl,
+      this._drawerCtrl.panelEl
+    );
+
     this._shadow.append(styleEl, this._shellEl);
+  }
+
+  _toggleFullscreen(enable) {
+    this._isFullscreen = Boolean(enable);
+    this._shellEl.classList.toggle('is-fullscreen', this._isFullscreen);
+    if (this._fsTxtFull) this._fsTxtFull.textContent = this._isFullscreen ? '退出全屏' : '全屏 3D';
+    if (this._fsTxtShort) this._fsTxtShort.textContent = this._isFullscreen ? '退出' : '全屏';
+    this._syncStageButtons();
+    if (this._viewer && this._activeTab === 'overview') {
+      requestAnimationFrame(() => {
+        this._viewer?.setActive(true);
+      });
+    }
+  }
+
+  _syncTabVisibilityAndLifecycle() {
+    this._tabOverviewEl.hidden = this._activeTab !== 'overview';
+    this._tabDevicesEl.hidden = this._activeTab !== 'devices';
+    this._tabEnergyEl.hidden = this._activeTab !== 'energy';
+
+    if (this._viewer) {
+      this._viewer.setActive(this._activeTab === 'overview');
+    }
   }
 
   async _mountViewer() {
@@ -409,6 +684,7 @@ export class Ha3dHomeCard extends HTMLElement {
     if (!this._config) return;
 
     this._renderAllUi(true);
+    const themeDef = this._resolveEffectiveTheme();
 
     try {
       const viewer = await createFloorplanViewer({
@@ -421,13 +697,16 @@ export class Ha3dHomeCard extends HTMLElement {
         initialCamera: this._config.default_camera,
         lowPower: this._config.low_power,
         motionEnabled: this._config.motion_enabled,
+        wallStyle: { capColor: themeDef.wallCapHex, opacity: 0.56 },
         hassConfig: this._hass?.config || null,
         onFrame: ({ projectedRooms }) => {
-          this._updateRoomPins(projectedRooms);
+          this._latestProjectedRooms = projectedRooms || [];
+          this._updateRoomPins(this._latestProjectedRooms);
           this._renderBriefing();
         },
         onRoomTap: (room) => {
-          this._selectedRoomId = room.id;
+          this._selectedRoomId = this._selectedRoomId === room.id ? 'all' : room.id;
+          this._devicesRoomFilter = this._selectedRoomId;
           this._renderAllUi(true);
         },
         onLightTap: (lightMeta) => {
@@ -457,6 +736,11 @@ export class Ha3dHomeCard extends HTMLElement {
       }
 
       this._viewer = viewer;
+      this._viewer.setThemeVisuals({
+        wallCapHex: themeDef.wallCapHex,
+        exposure: themeDef.exposure
+      });
+
       if (this._customNowMs !== null) {
         this._viewer.updateStates(
           this._getEffectiveStates(),
@@ -465,7 +749,9 @@ export class Ha3dHomeCard extends HTMLElement {
           this._customNowMs
         );
       }
-      this._syncCameraButtons();
+
+      this._viewer.setActive(this._activeTab === 'overview');
+      this._syncStageButtons();
       this._renderAllUi(true);
     } catch (err) {
       if (token !== this._viewerLoadToken) return;
@@ -479,6 +765,7 @@ export class Ha3dHomeCard extends HTMLElement {
       this._viewer.destroy();
       this._viewer = null;
     }
+    this._latestProjectedRooms = [];
     if (this._pinLayerEl) {
       this._pinLayerEl.replaceChildren();
     }
@@ -487,15 +774,22 @@ export class Ha3dHomeCard extends HTMLElement {
   _switchCamera(mode) {
     if (!this._viewer) return;
     this._viewer.setCamera(mode, true);
-    this._syncCameraButtons();
+    this._syncStageButtons();
   }
 
-  _syncCameraButtons() {
-    const mode = this._viewer ? this._viewer.getCameraMode() : (this._config?.default_camera || 'axon');
-    this._btnAxon.setAttribute('aria-pressed', String(mode === 'axon'));
+  _syncStageButtons() {
+    const mode = this._viewer ? this._viewer.getCameraMode() : (this._config?.default_camera || 'top');
     this._btnTop.setAttribute('aria-pressed', String(mode === 'top'));
-    const wallTrans = this._viewer ? this._viewer.getWallMode() === 'transparent' : false;
-    this._btnWall.setAttribute('aria-pressed', String(wallTrans));
+    this._btnAxon.setAttribute('aria-pressed', String(mode === 'axon'));
+
+    const smartWall = this._viewer ? this._viewer.getWallMode() === 'smart' : true;
+    this._btnWallCutaway.setAttribute('aria-pressed', String(smartWall));
+    if (this._wallTxtFull) this._wallTxtFull.textContent = smartWall ? '墙体:智能剖切' : '墙体:完整';
+    if (this._wallTxtShort) this._wallTxtShort.textContent = smartWall ? '剖切' : '完整';
+
+    this._btnPinsToggle.setAttribute('aria-pressed', String(this._showHotspots));
+    this._btnEnvLayer.setAttribute('aria-pressed', String(this._showEnvLayer));
+    this._btnFullscreen.setAttribute('aria-pressed', String(this._isFullscreen));
   }
 
   _getEffectiveStates() {
@@ -509,7 +803,6 @@ export class Ha3dHomeCard extends HTMLElement {
         continue;
       }
       const prev = base[entityId] || { state: 'off', attributes: {} };
-      // If underlying entity dropped to unavailable externally, yield to real state so fallback can take over!
       if (prev.state === 'unavailable' || prev.state === 'unknown') {
         this._optimistic.delete(entityId);
         continue;
@@ -628,9 +921,6 @@ export class Ha3dHomeCard extends HTMLElement {
     this._debounceTimers.set(entityId, timer);
   }
 
-  /**
-   * Invoke cover service while strictly keeping displayed position honest to HA's reported `current_position`.
-   */
   _callCoverService(entityId, service, serviceData = {}, pendingMeta = null) {
     if (service === 'stop_cover') {
       const existingTimer = this._debounceTimers.get(entityId);
@@ -657,12 +947,13 @@ export class Ha3dHomeCard extends HTMLElement {
         initialPos: curPos,
         expiresAt: Date.now() + 8000
       });
-      // Update subtitle text in-place without destroying active range slider focus during drag!
-      const subNode = this._deviceGridEl?.querySelector(`[data-entity-id="${entityId}"] .tile-sub`);
-      if (subNode && curPos !== null) {
-        const roomLabel = subNode.textContent.split(' · ')[0] || '';
-        const baseText = curPos === 0 ? '已闭合' : `开启 ${curPos}%`;
-        subNode.textContent = `${roomLabel} · ${pendingMeta.label}（当前 ${baseText}）`;
+      for (const root of [this._deviceGridEl, this._drawerCtrl?.panelEl]) {
+        const subNode = root?.querySelector(`[data-entity-id="${entityId}"] .tile-sub`);
+        if (subNode && curPos !== null) {
+          const roomLabel = subNode.textContent.split(' · ')[0] || '';
+          const baseText = curPos === 0 ? '已闭合' : `开启 ${curPos}%`;
+          subNode.textContent = `${roomLabel} · ${pendingMeta.label}（当前 ${baseText}）`;
+        }
       }
     }
 
@@ -705,13 +996,233 @@ export class Ha3dHomeCard extends HTMLElement {
     );
   }
 
-  _renderAllUi(forceDrawerRebuild = false) {
+  _quickToggleAnyItem(item) {
+    if (item.isOffline) return;
+    if (item.kind === 'light' || item.kind === 'switch') {
+      this._toggleBinaryDevice(item.activeEntityId || item.entityId);
+    } else if (item.kind === 'climate') {
+      const nextMode = item.stateObj?.state === 'off' ? 'cool' : 'off';
+      this._applyOptimisticAndCall(
+        item.entityId,
+        { state: nextMode },
+        'climate',
+        'set_hvac_mode',
+        { hvac_mode: nextMode }
+      );
+    } else if (item.kind === 'cover') {
+      const curPos = Number.isFinite(item.stateObj?.attributes?.current_position)
+        ? item.stateObj.attributes.current_position
+        : (item.stateObj?.state === 'open' ? 100 : 0);
+      if (curPos > 0) {
+        this._callCoverService(item.entityId, 'close_cover', {}, { targetPos: 0, label: '正在合上 → 0%' });
+      } else {
+        this._callCoverService(item.entityId, 'open_cover', {}, { targetPos: 100, label: '正在拉开 → 100%' });
+      }
+    }
+  }
+
+  _resolveMappedSceneEntity(sceneId) {
+    return resolveMappedSceneEntity(this._config?.bindings?.scenes, sceneId);
+  }
+
+  _renderPragmaticScenes(items = [], force = false) {
+    if (!this._scenesBlockEl || !this._scenesRowEl) return;
+    const visibleScenes = filterPragmaticScenes(items, this._config?.bindings?.scenes);
+    const sig = visibleScenes.map((sc) => sc.id).join(',');
+    if (!force && sig === this._lastScenesSig) {
+      return;
+    }
+    this._lastScenesSig = sig;
+
+    if (visibleScenes.length === 0) {
+      this._scenesRowEl.replaceChildren();
+      this._scenesBlockEl.hidden = true;
+      return;
+    }
+
+    const btns = visibleScenes.map((sc) => {
+      const sb = el('button', 'scene-pill-btn', sc.label);
+      sb.type = 'button';
+      sb.setAttribute('data-scene-id', sc.id);
+      sb.addEventListener('click', () => this._openSceneConfirm(sc.id));
+      return sb;
+    });
+    this._scenesRowEl.replaceChildren(...btns);
+    this._scenesBlockEl.hidden = false;
+  }
+
+  _previewSceneTargets(sceneId) {
+    const mappedSceneId = this._resolveMappedSceneEntity(sceneId);
+    const { items } = this._collectGroupedDevices();
+    let candidates = [];
+    if (sceneId === 'lights_on' || sceneId === 'lights_off' || sceneId === 'home') {
+      candidates = items.filter((it) => it.kind === 'light' || it.kind === 'switch');
+      if (sceneId === 'home') {
+        const livingLights = candidates.filter((it) => /living|dining|entry/.test(it.roomId));
+        if (livingLights.length > 0) candidates = livingLights;
+      }
+    } else if (sceneId === 'ac_off') {
+      candidates = items.filter((it) => it.kind === 'climate');
+    } else if (sceneId === 'away') {
+      candidates = items.filter((it) => it.kind === 'light' || it.kind === 'switch' || it.kind === 'climate');
+    }
+    const online = candidates.filter((it) => !it.isOffline);
+    const offlineSkipped = candidates.length - online.length;
+    return { online, onlineCount: online.length, offlineSkipped, mappedSceneId };
+  }
+
+  _openSceneConfirm(sceneId) {
+    const preview = this._previewSceneTargets(sceneId);
+    this._drawerCtrl.openSceneConfirmation(sceneId, preview);
+  }
+
+  _executePragmaticScene(sceneId) {
+    const sceneDef = PRAGMATIC_SCENES.find((s) => s.id === sceneId);
+    const preview = this._previewSceneTargets(sceneId);
+
+    // Mutually exclusive: when user explicitly binds a HA `scene.*` or `script.*` entity,
+    // ONLY invoke that custom HA scene/script without stacking built-in per-device turn_on/turn_off!
+    if (preview.mappedSceneId) {
+      const dom = preview.mappedSceneId.split('.')[0];
+      if (typeof this._hass?.callService === 'function') {
+        Promise.resolve(
+          this._hass.callService(dom, 'turn_on', { entity_id: preview.mappedSceneId })
+        ).catch(() => {});
+      }
+      return `已触发自定义场景「${sceneDef?.label || sceneId}」（${preview.mappedSceneId}）。`;
+    }
+
+    let changedCount = 0;
+    for (const item of preview.online) {
+      const targetId = item.activeEntityId || item.entityId;
+      const domain = targetId.split('.')[0];
+      if (sceneId === 'lights_on' || sceneId === 'home') {
+        this._applyOptimisticAndCall(
+          targetId,
+          { state: 'on', attributes: domain === 'light' ? { brightness: 230 } : {} },
+          domain,
+          'turn_on',
+          {}
+        );
+        changedCount++;
+      } else if (sceneId === 'lights_off') {
+        this._applyOptimisticAndCall(targetId, { state: 'off' }, domain, 'turn_off', {});
+        changedCount++;
+      } else if (sceneId === 'ac_off') {
+        this._applyOptimisticAndCall(item.entityId, { state: 'off' }, 'climate', 'set_hvac_mode', { hvac_mode: 'off' });
+        changedCount++;
+      } else if (sceneId === 'away') {
+        if (item.kind === 'climate') {
+          this._applyOptimisticAndCall(item.entityId, { state: 'off' }, 'climate', 'set_hvac_mode', { hvac_mode: 'off' });
+        } else {
+          this._applyOptimisticAndCall(targetId, { state: 'off' }, domain, 'turn_off', {});
+        }
+        changedCount++;
+      }
+    }
+
+    const skipNote = preview.offlineSkipped > 0 ? `，自动跳过 ${preview.offlineSkipped} 台离线设备` : '';
+    return `已执行「${sceneDef?.label || sceneId}」：同步回读 ${changedCount} 台设备状态${skipNote}。`;
+  }
+
+  _renderNavTabs() {
+    const hasEnergy = hasValidEnergyBindings(this._config?.bindings);
+    const tabs = [
+      { id: 'overview', label: '3D 户型' },
+      { id: 'devices', label: '设备' },
+      ...(hasEnergy ? [{ id: 'energy', label: '能源' }] : [])
+    ];
+
+    const buildBtn = (t, cls) => {
+      const btn = el('button', cls, t.label);
+      btn.type = 'button';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('data-main-tab', t.id);
+      btn.setAttribute('aria-selected', String(this._activeTab === t.id));
+      btn.addEventListener('click', () => this.setActiveTab(t.id));
+      return btn;
+    };
+
+    this._desktopNavEl.replaceChildren(...tabs.map((t) => buildBtn(t, 'nav-tab-btn')));
+    this._mobileNavEl.replaceChildren(...tabs.map((t) => buildBtn(t, 'mobile-nav-btn')));
+  }
+
+  _renderAllUi(forceRebuild = false) {
     this._titleEl.textContent = this._config?.title || '三维家居概览';
     this._wsBannerEl.hidden = !this._wsDisconnected;
-    this._syncCameraButtons();
+    this._renderNavTabs();
+    this._syncTabVisibilityAndLifecycle();
+    this._syncStageButtons();
     this._renderNoticeState();
     this._renderBriefing();
-    this._renderDrawer(forceDrawerRebuild);
+    this._renderEnvCard();
+    this._updateRoomPins(this._latestProjectedRooms);
+
+    const { roomsWithDevices, items } = this._collectGroupedDevices();
+    this._renderHealthAlertBar(items);
+    this._renderPragmaticScenes(items, forceRebuild);
+    this._renderOverviewDevices(roomsWithDevices, items, forceRebuild);
+
+    // Update Tab 2 (Devices)
+    renderDevicesTab({
+      containerEl: this._tabDevicesEl,
+      roomsWithDevices,
+      items,
+      roomFilter: this._devicesRoomFilter,
+      statusFilter: this._devicesStatusFilter,
+      collapsedRooms: this._collapsedRooms,
+      favoriteSet: this._favorites,
+      formatStatusText: (it, st) => this._formatDeviceStatusText(it, st),
+      onChangeRoomFilter: (nextRoom) => {
+        this._devicesRoomFilter = nextRoom;
+        this._renderAllUi(true);
+      },
+      onChangeStatusFilter: (nextStatus) => {
+        this._devicesStatusFilter = nextStatus;
+        this._renderAllUi(true);
+      },
+      onToggleRoomCollapse: (roomId) => {
+        if (this._collapsedRooms.has(roomId)) {
+          this._collapsedRooms.delete(roomId);
+        } else {
+          this._collapsedRooms.add(roomId);
+        }
+        this._renderAllUi(true);
+      },
+      onQuickToggleItem: (it) => this._quickToggleAnyItem(it),
+      onOpenItemDetail: (it) => this._drawerCtrl.openDevice(it, items, 'control')
+    });
+
+    // Update Tab 3 (Energy) strictly when configured
+    if (hasValidEnergyBindings(this._config?.bindings)) {
+      renderEnergyTab({
+        containerEl: this._tabEnergyEl,
+        bindings: this._config.bindings,
+        states: this._getEffectiveStates(),
+        hass: this._hass,
+        selectedDayIdx: this._selectedEnergyDayIdx,
+        onSelectDay: (idx) => {
+          this._selectedEnergyDayIdx = idx;
+          renderEnergyTab({
+            containerEl: this._tabEnergyEl,
+            bindings: this._config.bindings,
+            states: this._getEffectiveStates(),
+            hass: this._hass,
+            selectedDayIdx: this._selectedEnergyDayIdx,
+            onSelectDay: (nextIdx) => {
+              this._selectedEnergyDayIdx = nextIdx;
+              this._renderAllUi(false);
+            },
+            nowMs: this._customNowMs ?? Date.now()
+          });
+        },
+        nowMs: this._customNowMs ?? Date.now()
+      });
+    } else {
+      this._tabEnergyEl.replaceChildren();
+    }
+
+    this._drawerCtrl.updateItems(items);
   }
 
   _renderNoticeState() {
@@ -725,10 +1236,205 @@ export class Ha3dHomeCard extends HTMLElement {
     }
   }
 
+  _renderHealthAlertBar(items = []) {
+    if (!this._healthBarEl) return;
+    const fallbackCount = items.filter((it) => it.usingFallback && !it.isOffline).length;
+    const offlineCount = items.filter((it) => it.isOffline).length;
+
+    if (fallbackCount === 0 && offlineCount === 0) {
+      this._healthBarEl.hidden = true;
+      this._healthBarEl.replaceChildren();
+      return;
+    }
+
+    const parts = [];
+    if (fallbackCount > 0) parts.push(`🟠 ${fallbackCount} 路仅墙控`);
+    if (offlineCount > 0) parts.push(`🔴 ${offlineCount} 台离线`);
+
+    const left = el('span', 'health-badges-wrap', parts.join(' · '));
+    const right = el('span', '', '排查 ›');
+    this._healthBarEl.replaceChildren(left, right);
+    this._healthBarEl.hidden = false;
+  }
+
+  _collectEnvSensorData() {
+    const states = this._getEffectiveStates();
+    const b = this._config?.bindings || {};
+    const metaRooms = (this._viewer?.metadata?.rooms || []).filter((r) => r.type !== 'bay');
+
+    const readNum = (rawSpec) => {
+      const eid = parseDeviceBinding(rawSpec).entity;
+      if (!eid || !states[eid]) return null;
+      const st = states[eid];
+      if (st.state === 'unavailable' || st.state === 'unknown') return null;
+      const v = Number.parseFloat(st.state);
+      return Number.isFinite(v) ? v : null;
+    };
+
+    const mainTemp = readNum(b.sensors?.temperature);
+    const mainHumi = readNum(b.sensors?.humidity);
+
+    // Collect per-room temperature/humidity readings (from explicit room_sensors or climate current_temperature)
+    const roomReadings = [];
+    const roomEnvTextById = new Map();
+
+    for (const r of metaRooms) {
+      const rs = b.room_sensors?.[r.id];
+      let rTemp = rs ? readNum(rs.temperature) : null;
+      let rHumi = rs ? readNum(rs.humidity) : null;
+
+      if (rTemp === null && b.climates?.[r.id]) {
+        const acId = parseDeviceBinding(b.climates[r.id]).entity;
+        const acSt = acId ? states[acId] : null;
+        if (
+          acSt &&
+          acSt.state !== 'unavailable' &&
+          Number.isFinite(acSt.attributes?.current_temperature)
+        ) {
+          rTemp = Number(acSt.attributes.current_temperature);
+        }
+      }
+
+      if (rTemp !== null || rHumi !== null) {
+        const parts = [];
+        if (rTemp !== null) parts.push(`${rTemp.toFixed(1)}°C`);
+        if (rHumi !== null) parts.push(`${Math.round(rHumi)}%`);
+        roomReadings.push({ roomId: r.id, roomName: r.name, temp: rTemp, humi: rHumi, text: parts.join(' · ') });
+        roomEnvTextById.set(r.id, parts.join(' '));
+      }
+    }
+
+    // If main indoor sensor is configured but living room wasn't in room_sensors, expose it on primary living room for 3D env layer
+    if ((mainTemp !== null || mainHumi !== null) && roomEnvTextById.size === 0 && metaRooms[0]) {
+      const p = [];
+      if (mainTemp !== null) p.push(`${mainTemp.toFixed(1)}°C`);
+      if (mainHumi !== null) p.push(`${Math.round(mainHumi)}%`);
+      roomEnvTextById.set(metaRooms[0].id, p.join(' '));
+    }
+
+    const hasConfiguredIndoor = Boolean(
+      b.sensors?.temperature ||
+      b.sensors?.humidity ||
+      Object.keys(b.room_sensors || {}).length > 0
+    );
+
+    const indoorTemp =
+      mainTemp !== null
+        ? mainTemp
+        : hasConfiguredIndoor && roomReadings.some((x) => x.temp !== null)
+          ? roomReadings.filter((x) => x.temp !== null).reduce((a, c) => a + c.temp, 0) /
+            roomReadings.filter((x) => x.temp !== null).length
+          : null;
+    const indoorHumi =
+      mainHumi !== null
+        ? mainHumi
+        : hasConfiguredIndoor && roomReadings.some((x) => x.humi !== null)
+          ? roomReadings.filter((x) => x.humi !== null).reduce((a, c) => a + c.humi, 0) /
+            roomReadings.filter((x) => x.humi !== null).length
+          : null;
+
+    // Outdoor weather.* attributes (only rendered when indoor sensors are configured OR weather has explicit outdoor temp)
+    const wxId = b.weather;
+    const wxSt = wxId ? states[wxId] : null;
+    const outTemp =
+      hasConfiguredIndoor &&
+      wxSt &&
+      wxSt.state !== 'unavailable' &&
+      Number.isFinite(wxSt.attributes?.temperature)
+        ? Number(wxSt.attributes.temperature)
+        : null;
+    const outHumi =
+      hasConfiguredIndoor &&
+      wxSt &&
+      wxSt.state !== 'unavailable' &&
+      Number.isFinite(wxSt.attributes?.humidity)
+        ? Number(wxSt.attributes.humidity)
+        : null;
+
+    return {
+      hasConfiguredIndoor,
+      indoorTemp,
+      indoorHumi,
+      outTemp,
+      outHumi,
+      roomReadings,
+      roomEnvTextById
+    };
+  }
+
+  _renderEnvCard() {
+    if (!this._envCardEl) return;
+    const env = this._collectEnvSensorData();
+
+    if (!env.hasConfiguredIndoor || (env.indoorTemp === null && env.indoorHumi === null)) {
+      this._envCardEl.hidden = true;
+      this._envCardEl.replaceChildren();
+      return;
+    }
+
+    const hasOutdoor = env.outTemp !== null;
+    const splitMain = el('div', `env-split-main${hasOutdoor ? '' : ' single-col'}`);
+
+    const indoorBox = el('div', 'env-half indoor');
+    indoorBox.setAttribute('data-testid', 'env-indoor-pane');
+    const inHead = el('div', 'env-tag-row');
+    inHead.append(
+      el('span', '', '室内环境'),
+      env.roomReadings.length > 0
+        ? el('span', '', this._envBreakdownExpanded ? '收起 ▴' : `${env.roomReadings.length} 间 ▾`)
+        : el('span', '', '')
+    );
+    const inVals = el('div', 'env-primary-row');
+    if (env.indoorTemp !== null) {
+      inVals.append(el('span', 'env-big-temp', `${env.indoorTemp.toFixed(1)}°C`));
+    }
+    if (env.indoorHumi !== null) {
+      inVals.append(el('span', 'env-inline-humi', `湿度 ${Math.round(env.indoorHumi)}%`));
+    }
+    indoorBox.append(inHead, inVals);
+    splitMain.append(indoorBox);
+
+    if (hasOutdoor) {
+      const outdoorBox = el('div', 'env-half outdoor');
+      outdoorBox.setAttribute('data-testid', 'env-outdoor-pane');
+      const outHead = el('div', 'env-tag-row');
+      outHead.append(el('span', '', '室外实况'));
+      const outVals = el('div', 'env-primary-row');
+      outVals.append(el('span', 'env-big-temp', `${env.outTemp.toFixed(1)}°C`));
+      if (env.outHumi !== null) {
+        outVals.append(el('span', 'env-inline-humi', `湿度 ${Math.round(env.outHumi)}%`));
+      }
+      outdoorBox.append(outHead, outVals);
+      splitMain.append(outdoorBox);
+    }
+
+    const children = [splitMain];
+    if (this._envBreakdownExpanded && env.roomReadings.length > 0) {
+      const detailGrid = el('div', 'env-room-breakdown');
+      detailGrid.setAttribute('data-testid', 'env-room-breakdown');
+      for (const rr of env.roomReadings) {
+        const cell = el('div', 'env-mini-room');
+        cell.append(el('span', 'env-mini-name', rr.roomName), el('span', 'env-mini-val', rr.text));
+        detailGrid.append(cell);
+      }
+      children.push(detailGrid);
+    }
+
+    this._envCardEl.replaceChildren(...children);
+    this._envCardEl.hidden = false;
+  }
+
   _renderBriefing() {
     if (!this._briefRowEl) return;
     const states = this._getEffectiveStates();
     const b = this._config?.bindings || {};
+
+    // Sky phase pill in header left
+    const sunReport = this._viewer?.debug()?.sun;
+    if (this._skyPillEl) {
+      this._skyPillEl.textContent = sunReport?.phaseLabel || '柔和自然光';
+    }
+
     const pills = [];
 
     // 1. Active Lights Capsule (aware of physical wall-switch fallback!)
@@ -759,17 +1465,9 @@ export class Ha3dHomeCard extends HTMLElement {
     );
     pills.push(lightPill);
 
-    // 2. Day/Night Sky Status Capsule
-    const sunReport = this._viewer?.debug()?.sun;
-    const skyLabel = sunReport?.phaseLabel || '柔和自然光';
-    const skyPill = el('span', 'pill');
-    skyPill.setAttribute('data-testid', 'pill-sky');
-    skyPill.textContent = skyLabel;
-    pills.push(skyPill);
-
-    // 3. Conditional: Temperature & Humidity
-    const tempId = b.sensors?.temperature;
-    const humiId = b.sensors?.humidity;
+    // 2. Conditional: Temperature & Humidity compact badge (zero '--°C' when unconfigured!)
+    const tempId = parseDeviceBinding(b.sensors?.temperature).entity;
+    const humiId = parseDeviceBinding(b.sensors?.humidity).entity;
     if (tempId || humiId) {
       const envPill = el('span', 'pill');
       envPill.setAttribute('data-testid', 'pill-env');
@@ -806,7 +1504,7 @@ export class Ha3dHomeCard extends HTMLElement {
       pills.push(envPill);
     }
 
-    // 4. Conditional: Running Climates
+    // 3. Conditional: Running Climates
     const climateIds = [
       ...new Set(
         Object.values(b.climates || {})
@@ -835,7 +1533,7 @@ export class Ha3dHomeCard extends HTMLElement {
       pills.push(acPill);
     }
 
-    // 5. Conditional: Curtains (strictly honest reported `current_position`)
+    // 4. Conditional: Curtains
     const curtainIds = [
       ...new Set(
         Object.values(b.curtains || {})
@@ -864,7 +1562,7 @@ export class Ha3dHomeCard extends HTMLElement {
         const avgPos = positions.length
           ? Math.round(positions.reduce((a, c) => a + c, 0) / positions.length)
           : 0;
-        curPill.textContent = avgPos === 0 ? '窗帘已合' : `窗帘开合 ${avgPos}%`;
+        curPill.textContent = avgPos === 0 ? '窗帘已合' : `窗帘 ${avgPos}%`;
       }
       pills.push(curPill);
     }
@@ -874,45 +1572,41 @@ export class Ha3dHomeCard extends HTMLElement {
 
   _updateRoomPins(projectedRooms = []) {
     if (!this._pinLayerEl) return;
-    if (!this._config?.show_room_pins || !projectedRooms.length) {
-      this._pinLayerEl.replaceChildren();
-      return;
-    }
-
     const states = this._getEffectiveStates();
     const metaLights = this._viewer?.metadata?.lights || [];
     const bLights = this._config?.bindings?.lights || {};
 
-    const pins = [];
-    for (const pr of projectedRooms) {
-      if (!pr.visible) continue;
-      const roomMeta = this._viewer?.metadata?.rooms?.find((r) => r.id === pr.id);
-      if (roomMeta?.type === 'bay') continue;
-
-      const roomHasOnLight = metaLights.some((lm) => {
-        if (lm.roomId !== pr.id) return false;
-        const rawSpec = bLights[lm.id];
-        if (!rawSpec) return false;
-        const resolved = this._resolveLightBindingState(rawSpec, states);
-        return !resolved.isOffline && resolved.stateObj?.state === 'on';
-      });
-
-      const pin = el(
-        'button',
-        `room-pin${roomHasOnLight ? ' lit' : ''}${this._selectedRoomId === pr.id ? ' selected' : ''}`,
-        pr.name
-      );
-      pin.type = 'button';
-      pin.style.left = `${pr.x.toFixed(1)}px`;
-      pin.style.top = `${pr.y.toFixed(1)}px`;
-      pin.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        this._selectedRoomId = pr.id;
-        this._renderDrawer(true);
-      });
-      pins.push(pin);
+    const litRoomIds = new Set();
+    for (const lm of metaLights) {
+      const rawSpec = bLights[lm.id];
+      if (!rawSpec) continue;
+      const resolved = this._resolveLightBindingState(rawSpec, states);
+      if (!resolved.isOffline && resolved.stateObj?.state === 'on') {
+        litRoomIds.add(lm.roomId);
+      }
     }
-    this._pinLayerEl.replaceChildren(...pins);
+
+    const env = this._collectEnvSensorData();
+    const stageW = this._stageWrapEl?.clientWidth || 640;
+    const stageH = this._stageWrapEl?.clientHeight || 480;
+
+    renderRoomHotspots({
+      layerEl: this._pinLayerEl,
+      projectedRooms,
+      roomsMeta: this._viewer?.metadata?.rooms || [],
+      selectedRoomId: this._selectedRoomId,
+      litRoomIds,
+      roomEnvTextById: env.roomEnvTextById,
+      showHotspots: this._showHotspots,
+      showEnvLayer: this._showEnvLayer,
+      stageWidth: stageW,
+      stageHeight: stageH,
+      onSelectRoom: (roomId) => {
+        this._selectedRoomId = this._selectedRoomId === roomId ? 'all' : roomId;
+        this._devicesRoomFilter = this._selectedRoomId;
+        this._renderAllUi(true);
+      }
+    });
   }
 
   _collectGroupedDevices() {
@@ -925,7 +1619,7 @@ export class Ha3dHomeCard extends HTMLElement {
     const items = [];
     const seenPrimaryIds = new Set();
 
-    // 1. Lights (supporting `{ entity, fallback, name }` physical wall-switch fallback!)
+    // 1. Lights
     const metaLightMap = new Map((meta?.lights || []).map((l) => [l.id, l]));
     for (const [slotId, rawSpec] of Object.entries(b.lights || {})) {
       const resolved = this._resolveLightBindingState(rawSpec, states);
@@ -959,7 +1653,7 @@ export class Ha3dHomeCard extends HTMLElement {
       });
     }
 
-    // 2. Standalone Switches (exclude switches already paired as a light fallback!)
+    // 2. Standalone Switches
     for (const [slotKey, rawSpec] of Object.entries(b.switches || {})) {
       const spec = parseDeviceBinding(rawSpec);
       const entityId = spec.entity;
@@ -1051,9 +1745,9 @@ export class Ha3dHomeCard extends HTMLElement {
     return found ? found.id : (rooms[0]?.id || null);
   }
 
-  _computeDrawerSignature(items) {
+  _computeOverviewSignature(items) {
     return (
-      `${this._selectedRoomId}|` +
+      `${this._selectedRoomId}|${[...this._favorites].join(',')}|` +
       items
         .map((it) => {
           const s = it.stateObj;
@@ -1083,26 +1777,35 @@ export class Ha3dHomeCard extends HTMLElement {
     );
   }
 
-  _renderDrawer(force = false) {
-    const { roomsWithDevices, items } = this._collectGroupedDevices();
-    const sig = this._computeDrawerSignature(items);
-    if (!force && sig === this._lastDrawerSignature) {
+  _renderOverviewDevices(roomsWithDevices, items, force = false) {
+    const sig = this._computeOverviewSignature(items);
+    if (!force && sig === this._lastOverviewSig) {
       return;
     }
-    this._lastDrawerSignature = sig;
+    this._lastOverviewSig = sig;
 
     if (this._selectedRoomId !== 'all' && !roomsWithDevices.some((r) => r.id === this._selectedRoomId)) {
       this._selectedRoomId = 'all';
     }
 
+    const activeRoomObj = roomsWithDevices.find((r) => r.id === this._selectedRoomId);
+    if (activeRoomObj) {
+      this._quickSecTitleEl.textContent = `${activeRoomObj.name} · 快捷控制`;
+      this._jumpToDevicesBtn.textContent = `在设备页聚焦${activeRoomObj.name} ›`;
+    } else {
+      this._quickSecTitleEl.textContent = this._favorites.size > 0 ? '收藏置顶与全屋快捷控制' : '全屋快捷控制';
+      this._jumpToDevicesBtn.textContent = '全部设备 ›';
+    }
+
     const tabNodes = [];
-    const allTab = el('button', 'room-tab', `全部设备 (${items.length})`);
+    const allTab = el('button', 'room-tab', `全部 (${items.length})`);
     allTab.type = 'button';
     allTab.setAttribute('role', 'tab');
     allTab.setAttribute('aria-selected', String(this._selectedRoomId === 'all'));
     allTab.addEventListener('click', () => {
       this._selectedRoomId = 'all';
-      this._renderDrawer(true);
+      this._renderOverviewDevices(roomsWithDevices, items, true);
+      this._updateRoomPins(this._latestProjectedRooms);
     });
     tabNodes.push(allTab);
 
@@ -1113,28 +1816,39 @@ export class Ha3dHomeCard extends HTMLElement {
       tBtn.setAttribute('data-room-tab', r.id);
       tBtn.setAttribute('aria-selected', String(this._selectedRoomId === r.id));
       tBtn.addEventListener('click', () => {
-        this._selectedRoomId = r.id;
-        this._renderDrawer(true);
+        this._selectedRoomId = this._selectedRoomId === r.id ? 'all' : r.id;
+        this._devicesRoomFilter = this._selectedRoomId;
+        this._renderOverviewDevices(roomsWithDevices, items, true);
+        this._updateRoomPins(this._latestProjectedRooms);
       });
       tabNodes.push(tBtn);
     }
     this._roomTabsEl.replaceChildren(...tabNodes);
 
-    const visibleItems = this._selectedRoomId === 'all'
-      ? items
-      : items.filter((it) => it.roomId === this._selectedRoomId);
+    let visibleItems =
+      this._selectedRoomId === 'all'
+        ? items.slice()
+        : items.filter((it) => it.roomId === this._selectedRoomId);
+
+    // Pin localStorage favorites to the top of Tab 1 quick controls!
+    if (this._favorites.size > 0) {
+      visibleItems.sort((a, b) => {
+        const fa = this._favorites.has(a.entityId) ? 1 : 0;
+        const fb = this._favorites.has(b.entityId) ? 1 : 0;
+        return fb - fa;
+      });
+    }
 
     if (visibleItems.length === 0) {
-      const empty = el('div', 'empty-hint', '当前空间暂无绑定的受控设备');
-      this._deviceGridEl.replaceChildren(empty);
+      this._deviceGridEl.replaceChildren(el('div', 'empty-hint', '当前空间暂无绑定的受控设备'));
       return;
     }
 
-    const tiles = visibleItems.map((item) => this._buildDeviceTile(item));
+    const tiles = visibleItems.map((item) => this._buildDeviceTile(item, { allItems: items }));
     this._deviceGridEl.replaceChildren(...tiles);
   }
 
-  _buildDeviceTile(item) {
+  _buildDeviceTile(item, opts = {}) {
     const st = item.stateObj;
     const isOffline = item.isOffline;
     const isOn =
@@ -1152,7 +1866,8 @@ export class Ha3dHomeCard extends HTMLElement {
 
     const head = el('div', 'tile-head');
     const info = el('div', 'tile-info');
-    const nameEl = el('span', 'tile-name', item.name);
+    const isFav = this._favorites.has(item.entityId);
+    const nameEl = el('span', 'tile-name', `${isFav ? '★ ' : ''}${item.name}`);
     const subEl = el('span', 'tile-sub');
 
     if (isOffline) {
@@ -1162,6 +1877,13 @@ export class Ha3dHomeCard extends HTMLElement {
       subEl.textContent = `${item.roomName} · ${this._formatDeviceStatusText(item, st)}`;
     }
     info.append(nameEl, subEl);
+    if (!opts.insideDrawer) {
+      info.title = '点击打开设备详情与历史趋势抽屉';
+      info.addEventListener('click', () => {
+        const snapshot = opts.allItems || this._collectGroupedDevices().items;
+        this._drawerCtrl.openDevice(item, snapshot, 'control');
+      });
+    }
     head.append(info);
 
     if (item.kind === 'light' || item.kind === 'switch') {
@@ -1247,7 +1969,6 @@ export class Ha3dHomeCard extends HTMLElement {
           Number.isFinite(st.attributes?.target_temp_step) && st.attributes.target_temp_step > 0
             ? st.attributes.target_temp_step
             : 0.5;
-        // Disable temperature +/- when AC is `off` or in a non-temperature mode (e.g. pure `fan_only` without target temp)
         const tempAdjustable = st.state !== 'off' && st.state !== 'fan_only' && hasTargetTemp;
 
         const row = el('div', 'climate-row');
@@ -1375,7 +2096,7 @@ export class Ha3dHomeCard extends HTMLElement {
     const lbl = el('span', 'slider-label', labelText);
     const input = document.createElement('input');
     input.type = 'range';
-    input.className = 'slider-input';
+    input.className = `slider-input${sliderAttrName === 'kelvin' ? ' kelvin-gradient' : ''}`;
     input.min = String(min);
     input.max = String(max);
     input.step = String(step);
@@ -1395,10 +2116,6 @@ export class Ha3dHomeCard extends HTMLElement {
     return row;
   }
 
-  /**
-   * Cover slider whose text readout always reflects actual reported `current_position`
-   * (shows target preview only while thumb is actively dragged, never lying about motor arrival).
-   */
   _buildHonestCoverSliderRow(reportedPos, onCommitPosition) {
     const row = el('div', 'slider-row');
     const lbl = el('span', 'slider-label', '开合');
@@ -1411,7 +2128,6 @@ export class Ha3dHomeCard extends HTMLElement {
     input.value = String(reportedPos);
     input.setAttribute('data-slider', 'position');
 
-    // Readout strictly displays HA's reported position
     const valEl = el('span', 'slider-val', `${reportedPos}%`);
     valEl.setAttribute('data-testid', 'cover-reported-pos');
 
@@ -1427,6 +2143,7 @@ export class Ha3dHomeCard extends HTMLElement {
   }
 
   _formatDeviceStatusText(item, st) {
+    if (!st) return '未就绪';
     if (item.kind === 'light') {
       if (item.usingFallback) {
         return st.state === 'on' ? '墙控供电开启' : '墙控已断电';
@@ -1474,10 +2191,12 @@ export function registerHa3dHomeCard() {
       window.customCards.push({
         type: 'ha-3d-home-card',
         name: 'HA 3D Floorplan',
-        description: '暖米白 3D 交互户型遥控器与光影中控卡片',
+        description: '暖米白 3D 交互户型遥控器、全屋设备与能耗中控卡片 (6 主题)',
         preview: true,
         documentationURL: 'https://github.com/leidao/ha-3d-floorplan'
       });
     }
   }
 }
+
+export { THEME_IDS, THEMES, resolveTheme, hasValidEnergyBindings, filterPragmaticScenes };

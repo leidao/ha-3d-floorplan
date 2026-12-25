@@ -151,6 +151,10 @@ export function createCurtainsController(curtainsMeta = []) {
     entries.push({
       id: cfg.id,
       windowId: cfg.windowId || null,
+      facade: Number.isInteger(cfg.facade) ? cfg.facade : -1,
+      sill: Number.isFinite(cfg.sill) ? cfg.sill : bottom,
+      top,
+      holder,
       isSingle,
       span,
       baseFactor,
@@ -199,6 +203,25 @@ export function createCurtainsController(curtainsMeta = []) {
     return 1.0;
   }
 
+  /**
+   * Auto-hide curtains mounted on foreground cutaway exterior walls when wall top drops below sill + 0.15m
+   * (or below 0.65m for floor-to-ceiling french windows so tracks never float in mid-air).
+   */
+  function syncFacadeCutaway(facadeTops) {
+    if (!facadeTops) return false;
+    let changed = false;
+    for (const entry of entries) {
+      if (entry.facade < 0 || entry.facade >= facadeTops.length) continue;
+      const threshold = Math.max((entry.sill ?? 0) + 0.15, 0.65);
+      const shouldShow = facadeTops[entry.facade] >= threshold;
+      if (entry.holder.visible !== shouldShow) {
+        entry.holder.visible = shouldShow;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   function dispose() {
     root.traverse((obj) => {
       if (obj.isMesh) {
@@ -214,6 +237,7 @@ export function createCurtainsController(curtainsMeta = []) {
     root,
     entries,
     sync,
+    syncFacadeCutaway,
     getWindowOpenFraction,
     getOpenSignature: () => entries.map((e) => `${e.id}:${(openMap.get(e.id) ?? e.defaultOpen).toFixed(3)}`).join(','),
     dispose

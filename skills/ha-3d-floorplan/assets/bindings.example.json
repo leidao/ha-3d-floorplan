@@ -1,14 +1,8 @@
 {
+  "theme": "warm-ivory",
   "weather_entity": "weather.demo_home",
-  "sensors": {
-    "temperature": "sensor.demo_indoor_temp",
-    "humidity": "sensor.demo_indoor_humidity"
-  },
   "lights": {
-    "light_living_main": {
-      "entity": "light.demo_living_ceiling",
-      "name": "客厅吸顶主灯"
-    },
+    "light_living_main": "light.demo_living_ceiling",
     "light_living_cove": {
       "entity": "light.demo_living_cove",
       "fallback": "switch.demo_living_cove_wall",
@@ -16,13 +10,52 @@
     },
     "light_master_main": "light.demo_master_ceiling"
   },
-  "climates": {
-    "living": {
-      "entity": "climate.demo_living_ac",
-      "name": "客厅空调"
+  "switches": {
+    "balcony": {
+      "entity": "switch.demo_balcony_light",
+      "name": "南阳台吸顶灯"
     }
   },
+  "climates": {
+    "living": "climate.demo_living_ac",
+    "bedroom_master": "climate.demo_master_ac"
+  },
   "curtains": {
-    "curtain_living_balcony": "cover.demo_living_curtain"
+    "curtain_living_balcony": "cover.demo_living_curtain",
+    "curtain_master_bay": "cover.demo_master_curtain"
+  },
+  "sensors": {
+    "temperature": "sensor.demo_indoor_temp",
+    "humidity": "sensor.demo_indoor_humidity"
+  },
+  "room_sensors": {
+    "living": {
+      "temperature": "sensor.demo_living_temp",
+      "humidity": "sensor.demo_living_humidity"
+    },
+    "bedroom_master": {
+      "temperature": "sensor.demo_master_temp",
+      "humidity": "sensor.demo_master_humidity"
+    }
+  },
+  "energy": {
+    "total_power_w_entity": "sensor.demo_home_total_power",
+    "today_kwh_entity": "sensor.demo_home_today_kwh",
+    "month_kwh_entity": "sensor.demo_home_month_kwh",
+    "tariff": {
+      "currency": "¥",
+      "mode": "tou",
+      "peak_rate": 0.62,
+      "valley_rate": 0.36,
+      "peak_hours": "08:00-21:00"
+    },
+    "devices": [
+      {
+        "name": "客餐厅中央空调",
+        "room": "客餐厅",
+        "power_entity": "sensor.demo_living_ac_power",
+        "kwh_entity": "sensor.demo_living_ac_kwh"
+      }
+    ]
   }
 }

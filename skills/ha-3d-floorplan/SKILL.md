@@ -7,7 +7,7 @@ compatibility: Requires Node.js >= 20
 
 # HA 3D Floorplan (`ha-3d-floorplan`)
 
-零外部依赖、隐私优先的 Home Assistant 暖米白 3D 交互户型编译器、多模态建房流水线与安全部署工具集（仓库主页：[`https://github.com/leidao/ha-3d-floorplan`](https://github.com/leidao/ha-3d-floorplan) · 在线四套房 3D 样板间：[`https://leidao.github.io/ha-3d-floorplan/`](https://leidao.github.io/ha-3d-floorplan/) · 一行安装：`npx skills add leidao/ha-3d-floorplan`）。
+零外部依赖、隐私优先的 Home Assistant 暖米白 3D 交互户型编译器、多模态建房流水线与安全部署工具集（仓库主页：[`https://github.com/leidao/ha-3d-floorplan`](https://github.com/leidao/ha-3d-floorplan) · 在线 6×6 全矩阵 3D 样板间：[`https://leidao.github.io/ha-3d-floorplan/`](https://leidao.github.io/ha-3d-floorplan/) · 一行安装：`npx skills add leidao/ha-3d-floorplan`）。
 **硬性自包含边界**：`scripts/` 下全部 `.mjs` 脚本 **100% 仅依赖 Node.js >= 20 原生内置模块**，单独复制 `skills/ha-3d-floorplan/` 到无 `node_modules` 的空目录即可完整运行。
 
 ---
@@ -21,8 +21,9 @@ compatibility: Requires Node.js >= 20
   ```
 - 首选推荐 **HAOS 虚拟机（强制 Bridged 桥接网卡）**（Mac 用 UTM，Windows 用 VMware/VirtualBox/Hyper-V 外部虚拟交换机，小主机用 PVE 或直刷）；严禁推荐新手在 Windows/macOS Docker Desktop 跑 HA Core（虚拟 NAT 阻断局域网 mDNS 设备发现且无 Supervisor/自动全量备份）；仅原生 Linux / 群晖 / 威联通 NAS 可备选 Docker HA Core（强制 `network_mode: host`）。
 
-### Phase 1：三源多模态融合建模（户型图 + 全屋定制图 + 手机拍房视频）
-**绝不修改 3D 渲染引擎源码**，统一通过声明式 `floorplan.json`（Schema 见 [`assets/floorplan.schema.json`](assets/floorplan.schema.json)，模板见 [`assets/templates/`](assets/templates/)）融合三类输入：
+### Phase 1：先选户型底稿与主题风格，再做三源多模态融合建模
+- **开工第一步**：先查阅 [`./references/templates-gallery.md`](./references/templates-gallery.md)，给用户展示 [`assets/templates/`](assets/templates/) 下的 **6 套中国主流户型底稿**（`1br-compact.json` 48㎡ 单身公寓、`2br-minimal.json` 68㎡ 极简两室、`2br-compact-82sqm.json` 82㎡ 刚需两居、`3br-sunny-through.json` 115㎡ 晴居三居、`3br-l-living-120sqm.json` 120㎡ L 厅三居、`4br-grand-142sqm.json` 142㎡ 四房大横厅）与 **6 套视觉主题**（`warm-ivory` / `midnight-gold` / `dusk-aurora` / `mint-fresh` / `obsidian-pro` / `glass-minimal` / `auto`），请用户选定起步底稿与主题风格。
+- **绝不修改 3D 渲染引擎源码**，统一通过声明式 `floorplan.json`（Schema 见 [`assets/floorplan.schema.json`](assets/floorplan.schema.json)）融合三类输入：
 1. **平面户型图** → 确定房间多边形（单位米 `units: "m"`, `x` 向东, `y` 向南）、朝向 `north_deg` 与门窗墙段比例；
 2. **全屋定制图 / 彩平图** → 使用内置 **37 款参数化家具与定制柜体预设**（玄关鞋柜 `shoe_cabinet`、换鞋凳 `entry_bench`、餐边水吧柜 `sideboard_cabinet`、满墙电视柜 `tv_wall_cabinet`、一门到顶衣柜 `wardrobe_full`、移门衣柜 `wardrobe_sliding`、L 型/U 型橱柜 `kitchen_l_counter` / `kitchen_u_counter`、厨房吊柜 `kitchen_wall_cabinet`、岛台 `kitchen_island`、满墙书柜 `study_bookcase`、飘窗茶席垫 `bay_window_cushion`、窗帘盒 `curtain_pelmet` 等）贴墙落位，设置 `floor_finish`（`wood` / `walnut_wood` / `tile` / `stone` / `rug`）；
    - **空间连通与门窗零踩坑约定**：
@@ -91,8 +92,9 @@ node scripts/pack-ha-deploy.mjs --glb ./build/my-home.<hash8>.glb --bindings ./b
 ---
 
 ## 自包含参考手册索引（`./references/`）
+- [`./references/templates-gallery.md`](./references/templates-gallery.md)：6 套中国主流住宅开箱模板（48㎡~142㎡）与 6 套原创 MIT 视觉主题高清实拍图鉴与一键编译速查。
 - [`./references/ha-zero-to-one-install.md`](./references/ha-zero-to-one-install.md)：HAOS 虚拟机（强制 Bridged 桥接网络）与原生 Linux/NAS Docker（强制 `network_mode: host`）从 0 安装、DNS 自检、异机备份与远程组网指南。
-- [`./references/device-binding-guide.md`](./references/device-binding-guide.md)：1,000+ 实体去噪、米家/绿米物理墙控 `fallback` 最高安全铁律（严禁擅自改纯无线开关）、海尔空壳重复排障、美的空调动态步长、窗帘真实到位口径与单路点动安全规范。
+- [`./references/device-binding-guide.md`](./references/device-binding-guide.md)：1,000+ 实体去噪、米家重新同步防删与房间旧名歧义确认、物理墙控 `fallback` 最高安全铁律、海尔空壳排障、美的空调动态步长与十大实战指南。
 - [`./references/external-glb-contract.md`](./references/external-glb-contract.md)：外部 `.glb` 接入 `scene.extras.ha3dHome` 元数据契约、`cutHeight` 削顶机制与材质安全边界。
 
 ---

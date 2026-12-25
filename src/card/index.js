@@ -1,4 +1,12 @@
-import { Ha3dHomeCard, registerHa3dHomeCard } from './ha-3d-home-card.js';
+import {
+  Ha3dHomeCard,
+  registerHa3dHomeCard,
+  THEME_IDS,
+  THEMES,
+  resolveTheme,
+  hasValidEnergyBindings
+} from './ha-3d-home-card.js';
+import { resolveHotspotCollisions } from './hotspots.js';
 import {
   createFloorplanViewer,
   computeSolarPosition,
@@ -11,6 +19,11 @@ registerHa3dHomeCard();
 export {
   Ha3dHomeCard,
   registerHa3dHomeCard,
+  THEME_IDS,
+  THEMES,
+  resolveTheme,
+  hasValidEnergyBindings,
+  resolveHotspotCollisions,
   createFloorplanViewer,
   computeSolarPosition,
   createSkyController,

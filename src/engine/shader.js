@@ -3,16 +3,20 @@
  * Implements:
  *   1) 24-sample (12-sample low-power) spiral heightfield contact shadows (contactShade)
  *   2) Multi-window arbitrary-orientation daylight apertures (uWindows[] x uWindowOpen[])
- *   3) Cutaway ceiling clip (y > uCutY) & soft top-cap illumination
- *   4) Room-isolated spotlights (cross-room attenuation), room indirect bounce & cove light strips
- *   5) Shoulder tone-curve warm/cool white preservation
+ *   3) Cutaway ceiling clip (y > uCutY), smart foreground exterior wall cutaway (_facade -> uFacadeTop[]),
+ *      and distinct olive warm-grey architectural section top-cap shading
+ *   4) Zero-UV 256x256 procedural RGBA micro-texture modulation (wood / mineral / woven rug / linen folds)
+ *   5) Room-isolated spotlights (cross-room attenuation), room indirect bounce & cove light strips
+ *   6) Shoulder tone-curve warm/cool white preservation
  */
 import { Vector4, Color, ShaderLib, ShaderChunk, REVISION } from 'three';
+import { createMicroTexture } from './micro-texture.js';
 
 const DEFAULT_THREE_SHADER_NS = { ShaderLib, ShaderChunk, REVISION };
 
 export const MAX_SHADER_WINDOWS = 16;
 export const MAX_SHADER_STRIPS = 8;
+export const MAX_SHADER_FACADES = 16;
 
 export const REQUIRED_VERTEX_INCLUDES = [
   '#include <common>',
@@ -21,6 +25,7 @@ export const REQUIRED_VERTEX_INCLUDES = [
 
 export const REQUIRED_FRAGMENT_INCLUDES = [
   '#include <common>',
+  '#include <roughnessmap_fragment>',
   '#include <normal_fragment_maps>',
   '#include <lights_fragment_begin>',
   '#include <lights_fragment_end>',
@@ -69,12 +74,8 @@ export function verifyThreeShaderAnchors(threeNs = DEFAULT_THREE_SHADER_NS) {
  */
 export function createWindowUniforms(windowsMeta = []) {
   const count = Math.min(MAX_SHADER_WINDOWS, windowsMeta.length);
-  // uWinCenterWidth[i] = vec4(cx, sill, cz, halfWidth)
   const centerWidth = Array.from({ length: MAX_SHADER_WINDOWS }, () => new Vector4(0, 0, 0, 0));
-  // uWinOutwardTop[i]  = vec4(outwardX, top, outwardZ, gain)
   const outwardTop = Array.from({ length: MAX_SHADER_WINDOWS }, () => new Vector4(0, 0, 1, 0));
-  // uWinTangent[i]     = vec4(tangentX, roomMask0, tangentZ, roomMask1)
-  // Bitmask encoding for up to 32 rooms: bit (roomIndex - 1) in roomMask (low 16 bits in .y, high 16 bits in .w)
   const tangentMask = Array.from({ length: MAX_SHADER_WINDOWS }, () => new Vector4(1, 0, 0, 0));
   const openValues = new Float32Array(MAX_SHADER_WINDOWS);
   openValues.fill(1.0);
@@ -141,25 +142,127 @@ export function createStripUniforms(strips = []) {
 }
 
 /**
- * Enhance a MeshStandardMaterial with the parametric heightfield + room-isolated lighting shader.
+ * Resolve zero-UV procedural micro-texture channel (0=R wood, 1=G mineral, 2=B rug, 3=A fabric),
+ * modulation amplitude, and world-space UV frequency from material `ohKind` / name.
+ */
+export function resolveMicroMaterialProfile(material) {
+  const ohKind = String(material?.userData?.ohKind || material?.name || '').toLowerCase();
+  // Do not override existing external .glb diffuse maps
+  if (material?.map) {
+    return { channel: 0, strength: 0.0, scale: 0.6 };
+  }
+  if (ohKind.includes('floor_wood') || ohKind.includes('floor_walnut')) {
+    return { channel: 0, strength: 0.075, scale: 0.62 };
+  }
+  if (ohKind === 'oak' || ohKind === 'walnut' || ohKind === 'door' || ohKind === 'baseboard') {
+    return { channel: 0, strength: 0.048, scale: 0.85 };
+  }
+  if (ohKind.includes('floor_tile') || ohKind.includes('floor_stone') || ohKind === 'stone') {
+    return { channel: 1, strength: 0.064, scale: 0.625 };
+  }
+  if (ohKind === 'wall' || ohKind === 'wall_plaster' || ohKind === 'wall_cap' || ohKind === 'wall_cut_cap') {
+    return { channel: 1, strength: 0.026, scale: 0.72 };
+  }
+  if (ohKind === 'rug' || ohKind === 'floor_rug') {
+    return { channel: 2, strength: 0.08, scale: 0.92 };
+  }
+  if (
+    ohKind === 'linen' ||
+    ohKind === 'linen_light' ||
+    ohKind === 'oatmeal' ||
+    ohKind === 'terracotta' ||
+    ohKind === 'sage' ||
+    ohKind.startsWith('curtain_cloth')
+  ) {
+    return { channel: 3, strength: 0.068, scale: 1.05 };
+  }
+  return { channel: 1, strength: 0.0, scale: 0.65 };
+}
+
+/**
+ * Lightweight cutaway clip for translucent exterior window glazing so lowered foreground walls
+ * never leave floating glass panes above 0.42m.
+ */
+function attachTranslucentGlazingCutaway(material, ctx) {
+  material.customProgramCacheKey = () => 'ha3d-glazing-cutaway-v11';
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uCutY = ctx.uCutY;
+    shader.uniforms.uFacadeTop = ctx.uFacadeTop || { value: new Float32Array(MAX_SHADER_FACADES).fill(2.85) };
+    shader.uniforms.uHasFacadeAttr = ctx.uHasFacadeAttr || { value: false };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float _facade;
+        uniform bool uHasFacadeAttr;
+        uniform float uCutY;
+        uniform float uFacadeTop[${MAX_SHADER_FACADES}];
+        varying vec3 vHaWorldPos;
+        varying float vHaWallTop;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float haWallTop = uCutY;
+        if (uHasFacadeAttr && _facade >= -0.5) {
+          int fIdx = int(_facade + 0.5);
+          for (int k = 0; k < ${MAX_SHADER_FACADES}; k++) {
+            if (k == fIdx) haWallTop = uFacadeTop[k];
+          }
+        }
+        vHaWallTop = haWallTop;
+        vHaWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uCutY;
+        varying vec3 vHaWorldPos;
+        varying float vHaWallTop;`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (vHaWorldPos.y > min(uCutY, vHaWallTop)) {
+          discard;
+        }`
+      );
+  };
+  material.needsUpdate = true;
+}
+
+/**
+ * Enhance a MeshStandardMaterial with the parametric heightfield + smart cutaway + micro-texture + room lighting shader.
  */
 export function attachFloorplanShader(material, ctx) {
   if (!material || !material.isMeshStandardMaterial) return;
   const matName = String(material.name || '');
-  if (/glass|glazing|luminaire_diffuser/i.test(matName) && material.transparent) {
+  const ohKind = String(material.userData?.ohKind || matName).toLowerCase();
+
+  if (/glass|glazing/i.test(matName) && material.transparent) {
+    attachTranslucentGlazingCutaway(material, ctx);
+    return;
+  }
+  if (/luminaire_diffuser/i.test(matName) && material.transparent) {
     return;
   }
 
   const samples = ctx.lowPower ? 12 : 24;
   const occWeight = (0.984 / samples).toFixed(5);
   const roomCount = Math.max(1, ctx.roomField.roomCount);
-  const isWallCap = matName === 'wall_cut_cap' || material.userData?.ohKind === 'wall_cap';
+  const isWallCap = matName === 'wall_cut_cap' || ohKind === 'wall_cap';
+  const isWallBody = matName === 'wall_plaster' || ohKind === 'wall';
+  const isWindowFrame = matName === 'window_frame' || ohKind === 'frame';
+  const microProfile = resolveMicroMaterialProfile(material);
+  const microTex = ctx.microTexture || createMicroTexture();
 
   material.customProgramCacheKey = () =>
-    `ha3d-floorplan-v1:${roomCount}:${samples}:${ctx.crossRoomFactor.toFixed(2)}:${isWallCap ? 1 : 0}`;
+    `ha3d-floorplan-v11:${roomCount}:${samples}:${ctx.crossRoomFactor.toFixed(2)}:${isWallCap ? 1 : 0}:${isWallBody ? 1 : 0}:${isWindowFrame ? 1 : 0}`;
 
   material.onBeforeCompile = (shader) => {
-    // Merge all shared uniforms
     Object.assign(shader.uniforms, ctx.skyUniforms);
     Object.assign(shader.uniforms, ctx.windowUniforms);
     Object.assign(shader.uniforms, ctx.stripUniforms);
@@ -169,36 +272,70 @@ export function attachFloorplanShader(material, ctx) {
     shader.uniforms.uBoundsSize = { value: ctx.fieldInfo.boundsSize };
     shader.uniforms.uMaxHeight = { value: ctx.fieldInfo.maxHeight };
     shader.uniforms.uCutY = ctx.uCutY;
+    shader.uniforms.uFacadeTop = ctx.uFacadeTop || { value: new Float32Array(MAX_SHADER_FACADES).fill(2.85) };
+    shader.uniforms.uHasFacadeAttr = ctx.uHasFacadeAttr || { value: false };
+    shader.uniforms.uWallCapColor = ctx.uWallCapColor || { value: new Color('#cfc9bc') };
     shader.uniforms.uRoomColor = { value: ctx.roomField.roomColors };
     shader.uniforms.uRoomGlowMap = { value: ctx.roomField.glowTexture };
     shader.uniforms.uSpotRoom = { value: ctx.spotRooms };
     shader.uniforms.uCrossRoomAtten = { value: ctx.crossRoomFactor };
     shader.uniforms.uIsWallCap = { value: isWallCap };
+    shader.uniforms.uIsWallOrCap = { value: isWallCap || isWallBody };
+    shader.uniforms.uFrameDropOffset = { value: isWindowFrame ? 0.005 : 0.0 };
+    shader.uniforms.uMicroMap = { value: microTex };
+    shader.uniforms.uMicroChannel = { value: microProfile.channel };
+    shader.uniforms.uMicroStrength = { value: microProfile.strength };
+    shader.uniforms.uMicroScale = { value: microProfile.scale };
 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
-        varying vec3 vHaWorldPos;`
+        attribute float _facade;
+        uniform bool uHasFacadeAttr;
+        uniform float uCutY;
+        uniform float uFacadeTop[${MAX_SHADER_FACADES}];
+        uniform float uFrameDropOffset;
+        varying vec3 vHaWorldPos;
+        varying float vHaWallTop;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+        float haRawY = transformed.y;
+        float haWallTop = uCutY;
+        if (uHasFacadeAttr && _facade >= -0.5) {
+          int fIdx = int(_facade + 0.5);
+          for (int k = 0; k < ${MAX_SHADER_FACADES}; k++) {
+            if (k == fIdx) haWallTop = uFacadeTop[k];
+          }
+          float zBias = clamp((haRawY - haWallTop) * 0.0005, 0.0, 0.0016);
+          transformed.y = min(transformed.y, haWallTop - zBias - uFrameDropOffset);
+        }
+        vHaWallTop = haWallTop;
         vHaWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
 
     const fragmentPrelude = `
       varying vec3 vHaWorldPos;
+      varying float vHaWallTop;
       uniform sampler2D uFieldMap;
       uniform float uFieldRes;
       uniform vec3 uBoundsLower;
       uniform vec3 uBoundsSize;
       uniform float uMaxHeight;
       uniform float uCutY;
+      uniform vec3 uWallCapColor;
       uniform vec3 uRoomColor[${roomCount}];
       uniform sampler2D uRoomGlowMap;
       uniform float uCrossRoomAtten;
       uniform bool uIsWallCap;
+      uniform bool uIsWallOrCap;
+
+      uniform sampler2D uMicroMap;
+      uniform int uMicroChannel;
+      uniform float uMicroStrength;
+      uniform float uMicroScale;
 
       uniform vec3 uSkyDir;
       uniform vec3 uSkyDome;
@@ -219,7 +356,6 @@ export function attachFloorplanShader(material, ctx) {
         uniform int uSpotRoom[NUM_SPOT_LIGHTS];
       #endif
 
-      // Manual bilinear height lookup on R channel while keeping NearestFilter for exact G channel roomId!
       float sampleHeightMeters(vec2 uv) {
         vec2 clampedUv = clamp(uv, vec2(0.001), vec2(0.999));
         vec2 st = clampedUv * uFieldRes - 0.5;
@@ -360,8 +496,22 @@ export function attachFloorplanShader(material, ctx) {
           discard;
         }
         vec3 haWorldNormalPre = inverseTransformDirection(normal, viewMatrix);
-        if ((uIsWallCap || vHaWorldPos.y > uCutY - 0.045) && haWorldNormalPre.y > 0.9) {
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.46, 0.42, 0.36), 0.35);
+        if (uIsWallOrCap && (uIsWallCap || vHaWorldPos.y >= vHaWallTop - 0.06) && haWorldNormalPre.y > 0.85) {
+          diffuseColor.rgb = mix(diffuseColor.rgb, uWallCapColor, 0.72);
+        }
+        if (uMicroStrength > 0.001) {
+          vec3 haRelPos = vHaWorldPos - uBoundsLower;
+          vec3 haAbsN = abs(haWorldNormalPre);
+          vec2 haMicroUv = (haAbsN.y >= haAbsN.x && haAbsN.y >= haAbsN.z)
+            ? haRelPos.xz
+            : (haAbsN.x >= haAbsN.z ? haRelPos.zy : haRelPos.xy);
+          vec4 haMicroTex = texture2D(uMicroMap, haMicroUv * uMicroScale);
+          float haMicroVal = uMicroChannel == 0 ? haMicroTex.r
+            : (uMicroChannel == 1 ? haMicroTex.g
+            : (uMicroChannel == 2 ? haMicroTex.b : haMicroTex.a));
+          float haMicroDelta = haMicroVal - 0.5;
+          diffuseColor.rgb *= clamp(1.0 + haMicroDelta * uMicroStrength * 2.0, 0.84, 1.16);
+          roughnessFactor = clamp(roughnessFactor - haMicroDelta * uMicroStrength * 0.65, 0.08, 1.0);
         }`
       )
       .replace(

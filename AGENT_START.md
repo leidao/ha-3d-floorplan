@@ -2,7 +2,7 @@
 
 本文件专为 AI 编程助手（Claude Code / Codex / Cursor / Antigravity / Windsurf / OpenClaw 等）设计。当用户把本仓库连同户型资料发给你时，请严格按以下 **Phase 0 → Phase 4** 顺序推进，**全程零 Token 索取、零破坏挂载、2~3 轮大白话完成交付**。
 
-> 详细 Schema 与脚本参数亦可见 [`skills/ha-3d-floorplan/SKILL.md`](skills/ha-3d-floorplan/SKILL.md)。`skills/ha-3d-floorplan/scripts/` 下所有 `.mjs` 脚本均 **100% 零第三方依赖**（仅需 Node.js >= 20）。公开仓库主页：[`https://github.com/leidao/ha-3d-floorplan`](https://github.com/leidao/ha-3d-floorplan) · 在线四套房 3D 样板间：[`https://leidao.github.io/ha-3d-floorplan/`](https://leidao.github.io/ha-3d-floorplan/)。
+> 详细 Schema 与脚本参数亦可见 [`skills/ha-3d-floorplan/SKILL.md`](skills/ha-3d-floorplan/SKILL.md)。`skills/ha-3d-floorplan/scripts/` 下所有 `.mjs` 脚本均 **100% 零第三方依赖**（仅需 Node.js >= 20）。公开仓库主页：[`https://github.com/leidao/ha-3d-floorplan`](https://github.com/leidao/ha-3d-floorplan) · 在线 6×6 全矩阵 3D 样板间：[`https://leidao.github.io/ha-3d-floorplan/`](https://leidao.github.io/ha-3d-floorplan/) · 实拍图鉴：[`docs/templates-gallery.md`](docs/templates-gallery.md)。
 
 ---
 
@@ -29,9 +29,12 @@
 
 ---
 
-## Phase 1：三源多模态户型解析（户型图 + 全屋定制图 + 手机拍房视频）
+## Phase 1：先选户型底稿与视觉主题，再做三源多模态户型解析
 
-用户可能提供以下任意一种或多种资料，按“有啥用啥、多源互补”原则构建 `floorplan.json`（也可从 `skills/ha-3d-floorplan/assets/templates/` 的一居/两居/三居模板起步）：
+1. **开工第一步：先给用户看图鉴挑户型底稿与视觉主题**：
+   先打开 [`./skills/ha-3d-floorplan/references/templates-gallery.md`](./skills/ha-3d-floorplan/references/templates-gallery.md)（或 [`docs/templates-gallery.md`](docs/templates-gallery.md)），向用户简要列出内置的 **6 套中国主流住宅底稿**（`1br-compact.json` 48㎡ 单身公寓 / `2br-minimal.json` 68㎡ 极简两室 / `2br-compact-82sqm.json` 82㎡ 刚需南北两居 / `3br-sunny-through.json` 115㎡ 晴居三居 / `3br-l-living-120sqm.json` 120㎡ L 厅三居 / `4br-grand-142sqm.json` 142㎡ 四房大横厅）与 **6 套原创视觉主题**（`warm-ivory` 暖米白默认 / `midnight-gold` 流金夜幕 / `dusk-aurora` 暮紫星光 / `mint-fresh` 薄荷奶绿 / `obsidian-pro` 曜石黑 / `glass-minimal` 极简纯白 / `auto` 跟随明暗），让用户挑一套最接近的模板起步并选好心仪主题！
+
+用户可能同时提供以下任意一种或多种资料，按“有啥用啥、多源互补”原则构建 `floorplan.json`：
 
 1. **若有手机拍摄的全屋走动视频（`.mp4` / `.mov`）**：
    先运行零依赖抽帧拼图工具（macOS 自动调内置 `/usr/bin/swift` `AVFoundation` 并自动转正竖屏旋转；Linux/Windows 优先调 `ffmpeg`，无 `ffmpeg` 自动生成本地离线浏览器抽帧页）：
