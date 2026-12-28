@@ -345,6 +345,121 @@ export function polygonsIntersectionArea(polyA, polyB) {
   return total;
 }
 
+/**
+ * Scanline interior chord midpoints (horizontal + vertical) + triangulation candidates.
+ * Guarantees a strictly interior visual center (pole-of-inaccessibility approximation)
+ * even for thin L-shaped / U-shaped / concave polygons where vertex averages fall outside.
+ */
+export function polygonInteriorPoint(poly) {
+  const ccw = ensureCCW(poly);
+  const n = ccw.length;
+  if (n === 0) return [0, 0];
+  if (n < 3) return [ccw[0][0], ccw[0][1]];
+
+  const candidates = [];
+
+  // 1. Horizontal scanlines at midpoints of sorted vertex Ys + 16 uniform slices
+  const b = computeBounds2D(ccw);
+  const uniqueYs = [...new Set(ccw.map((p) => Number(p[1].toFixed(5))))].sort((u, v) => u - v);
+  const scanYs = [];
+  for (let i = 0; i + 1 < uniqueYs.length; i++) {
+    if (uniqueYs[i + 1] - uniqueYs[i] > 1e-4) {
+      scanYs.push((uniqueYs[i] + uniqueYs[i + 1]) * 0.5);
+    }
+  }
+  if (b.height > 1e-4) {
+    for (let k = 1; k <= 15; k++) {
+      scanYs.push(b.minY + (b.height * k) / 16);
+    }
+  }
+
+  for (const y of scanYs) {
+    const xs = [];
+    for (let i = 0; i < n; i++) {
+      const a = ccw[i];
+      const c = ccw[(i + 1) % n];
+      if ((a[1] <= y && c[1] > y) || (c[1] <= y && a[1] > y)) {
+        const t = (y - a[1]) / (c[1] - a[1]);
+        xs.push(a[0] + t * (c[0] - a[0]));
+      }
+    }
+    xs.sort((u, v) => u - v);
+    for (let m = 0; m + 1 < xs.length; m += 2) {
+      const x0 = xs[m];
+      const x1 = xs[m + 1];
+      if (x1 - x0 > 1e-4) {
+        candidates.push([(x0 + x1) * 0.5, y]);
+        candidates.push([x0 * 0.75 + x1 * 0.25, y]);
+        candidates.push([x0 * 0.25 + x1 * 0.75, y]);
+      }
+    }
+  }
+
+  // 2. Vertical scanlines at midpoints of sorted vertex Xs + 16 uniform slices
+  const uniqueXs = [...new Set(ccw.map((p) => Number(p[0].toFixed(5))))].sort((u, v) => u - v);
+  const scanXs = [];
+  for (let i = 0; i + 1 < uniqueXs.length; i++) {
+    if (uniqueXs[i + 1] - uniqueXs[i] > 1e-4) {
+      scanXs.push((uniqueXs[i] + uniqueXs[i + 1]) * 0.5);
+    }
+  }
+  if (b.width > 1e-4) {
+    for (let k = 1; k <= 15; k++) {
+      scanXs.push(b.minX + (b.width * k) / 16);
+    }
+  }
+
+  for (const x of scanXs) {
+    const ys = [];
+    for (let i = 0; i < n; i++) {
+      const a = ccw[i];
+      const c = ccw[(i + 1) % n];
+      if ((a[0] <= x && c[0] > x) || (c[0] <= x && a[0] > x)) {
+        const t = (x - a[0]) / (c[0] - a[0]);
+        ys.push(a[1] + t * (c[1] - a[1]));
+      }
+    }
+    ys.sort((u, v) => u - v);
+    for (let m = 0; m + 1 < ys.length; m += 2) {
+      const y0 = ys[m];
+      const y1 = ys[m + 1];
+      if (y1 - y0 > 1e-4) {
+        candidates.push([x, (y0 + y1) * 0.5]);
+      }
+    }
+  }
+
+  // 3. Ear-clipped triangle centroids as extra candidates for acute angled rooms
+  const tris = triangulatePolygon(ccw);
+  for (const [i0, i1, i2] of tris) {
+    candidates.push([
+      (ccw[i0][0] + ccw[i1][0] + ccw[i2][0]) / 3,
+      (ccw[i0][1] + ccw[i1][1] + ccw[i2][1]) / 3
+    ]);
+  }
+
+  let best = null;
+  let bestDist = -1;
+  for (const pt of candidates) {
+    const d = minBoundaryDist(pt, ccw);
+    if (d <= 1e-5) continue;
+    if (!pointInPolygon(pt, ccw, 0)) continue;
+    if (d > bestDist + 1e-6) {
+      bestDist = d;
+      best = pt;
+    }
+  }
+
+  if (!best) {
+    return [ccw[0][0], ccw[0][1]];
+  }
+  const rounded = [Number(best[0].toFixed(3)), Number(best[1].toFixed(3))];
+  if (minBoundaryDist(rounded, ccw) > 1e-4 && pointInPolygon(rounded, ccw, 0)) {
+    return rounded;
+  }
+  return best;
+}
+
 /** Find a guaranteed interior visual label point for convex or L-shaped concave rooms. */
 export function polygonLabelPoint(poly) {
   const n = poly.length;
@@ -367,38 +482,10 @@ export function polygonLabelPoint(poly) {
     }
   }
 
-  // Fallback: sample grid inside bounds + triangle centroids, pick maximum distance to edges
-  const ccw = ensureCCW(poly);
-  const tris = triangulatePolygon(ccw);
-  const candidates = [];
-  for (const [i0, i1, i2] of tris) {
-    candidates.push([
-      (ccw[i0][0] + ccw[i1][0] + ccw[i2][0]) / 3,
-      (ccw[i0][1] + ccw[i1][1] + ccw[i2][1]) / 3
-    ]);
-  }
-  const b = computeBounds2D(ccw);
-  for (let gx = 1; gx <= 5; gx++) {
-    for (let gy = 1; gy <= 5; gy++) {
-      const pt = [b.minX + (b.width * gx) / 6, b.minY + (b.height * gy) / 6];
-      if (pointInPolygon(pt, ccw, 0)) candidates.push(pt);
-    }
-  }
-
-  let best = candidates[0] || ccw[0];
-  let bestDist = -1;
-  for (const pt of candidates) {
-    if (!pointInPolygon(pt, ccw, 0)) continue;
-    const d = minBoundaryDist(pt, ccw);
-    if (d > bestDist) {
-      bestDist = d;
-      best = pt;
-    }
-  }
-  return best;
+  return polygonInteriorPoint(poly);
 }
 
-function minBoundaryDist(pt, poly) {
+export function minBoundaryDist(pt, poly) {
   let minD = Infinity;
   for (let i = 0; i < poly.length; i++) {
     const d = pointToSegment(pt, poly[i], poly[(i + 1) % poly.length]).dist;

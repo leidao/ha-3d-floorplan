@@ -1,6 +1,16 @@
 # HA 3D Floorplan (`ha-3d-floorplan`)
 
-把你家的**户型图、全屋定制图或手机拍房视频**交给 AI Agent，2~3 轮大白话生成可实时控灯、调空调、拉窗帘、看晨昏日落光影的 **Home Assistant 暖米白 3D 交互户型卡片**。零 Token 隐私采集，零外部编译依赖，10 秒无痕回滚。
+把你家的**户型图、全屋定制图、拍房视频或几句大白话尺寸**发给桌面 AI，全自动生成可实时控灯、调空调、拉窗帘、看晨昏日落的 **Home Assistant 暖米白 3D 交互户型卡片**。零密码/Token 索取，零外部脚本依赖，10 秒无痕恢复原样。
+
+> ### 🚀 纯新手零代码上手（豆包 / Trae / DeepSeek / Cursor 通用）
+> **⚠️ 注意：手机 App 或浏览器网页里的豆包、DeepSeek 碰不到你电脑，没法自动帮你装！纯新手请用能操作电脑文件的免费桌面 AI（比如内置豆包的 Trae，或 Cursor、Claude Code、Antigravity 等），直接复制下面这句话连同户型图发给它：**
+>
+> ```text
+> 请下载或克隆 https://github.com/leidao/ha-3d-floorplan 仓库，按根目录 AGENT_START.md 的步骤全自动帮我生成我家的 3D 户型并挂进 Home Assistant：
+> 1. 先结合我发的户型图（或问我 5 句大白话尺寸）做好初版并在浏览器弹开 2D+3D 预览页给我看，我哪里不满意直接跟你说大白话改；
+> 2. 教我免密码导出设备清单、自动配好墙壁开关保护，并把卡片配置自动复制到剪贴板，用 3 步中文菜单教我挂进新建的独立测试页面（不要动我原来的首页）。
+> ```
+> *（如果你不小心把上面这段话发给了手机或网页聊天框里的 AI，它会按 `AGENT_START.md` 规则诚实提醒你换用桌面端工具，不会甩一堆命令行折腾你。）*
 
 - 🌐 **在线 6×6 全矩阵 3D 交互样板间（6 套主流户型 × 6 套视觉主题，免安装即开即玩）**：[`https://leidao.github.io/ha-3d-floorplan/`](https://leidao.github.io/ha-3d-floorplan/)
 - 🎨 **[六套中国主流户型模板与六套原创视觉主题实拍图鉴 (`docs/templates-gallery.md`)](docs/templates-gallery.md)**：48㎡ 单身公寓 → 142㎡ 四房大横厅一键选底稿
@@ -11,85 +21,68 @@
 
 ---
 
-## 零门槛开始（任选一种）
+## 更多安装与体验方式
 
-### 入口 1：免装插件 —— 直接复制下面这段话发给你的 AI Agent
-支持 Claude Code、Codex、Cursor、Antigravity、Windsurf、OpenClaw 等任意支持本地命令的 AI 助手。把户型图 / 定制柜图纸 / 手机走一圈拍的全屋视频随消息一起发给它即可：
-
-```text
-请克隆 https://github.com/leidao/ha-3d-floorplan 仓库，严格按照根目录 AGENT_START.md 的流程帮我生成我家的 3D 交互户型并挂载到 Home Assistant：
-1. 先带我看 docs/templates-gallery.md 挑选最接近我家的户型底稿与喜欢的视觉主题（如暖米白或深邃流金），结合我发给你的户型图 / 定制图 / 全屋视频生成 2D 校验蓝图 preview.svg 让我确认布局尺寸；
-2. 引导我用离线模板导出脱敏 HA 实体（不要向我索要 Token 或密码），自动过滤噪音实体并配好物理墙控 fallback；
-3. 编译 3D 模型并用防缓存脚本打包，挂载到新建的独立测试仪表盘（不要改动我原有的默认首页）。
-```
-
-### 入口 2：一行命令安装跨 Agent Skill
+### 方式 A：一行命令安装跨 Agent Skill
 ```bash
 npx skills add leidao/ha-3d-floorplan
 ```
-（`skills/ha-3d-floorplan/` 内部 100% 仅使用 Node.js >= 20 原生内置模块，脱离仓库 `node_modules` 亦可独立编译 `.glb`、视频抽帧拼图、去噪实体与打包部署。）
+（`skills/ha-3d-floorplan/` 内部 100% 仅使用 Node.js >= 20 原生内置模块，脱离仓库 `node_modules` 亦可独立运行简写编译、自动纠偏、单房增量补丁、生成离线 2D+3D 预览页、实体去噪与剪贴板打包。）
 
-### 入口 3：在线试玩 6×6 样板间 / HACS 一键安装卡片
-- **浏览器直接打开在线 6×6 全矩阵样板间**：[`https://leidao.github.io/ha-3d-floorplan/`](https://leidao.github.io/ha-3d-floorplan/)（一键切换「48㎡ 单身公寓 / 68㎡ 极简两室 / 82㎡ 刚需两居 / 115㎡ 晴居三居 / 120㎡ L 厅三居 / 142㎡ 四房大横厅」× 6 套原创视觉主题，拖动 `00:00~24:00` 太阳时间轴实时体验三大 Tab）。
-- **HACS 自定义仓库安装前端卡片**：在 Home Assistant `HACS -> 右上角菜单 -> 自定义存储库 (Custom repositories)` 填入 `https://github.com/leidao/ha-3d-floorplan`，类别选择 **Dashboard**（旧版 HACS 选 **Lovelace**），即可一键下载单文件 `ha-3d-home-card.js`；亦可直接从 [GitHub Release 直链](https://github.com/leidao/ha-3d-floorplan/releases/latest/download/ha-3d-home-card.js) 下载单文件放入 `/config/www/`。
+### 方式 B：在线试玩 6×6 样板间 / HACS 一键安装卡片
+- **浏览器直接打开在线 6×6 样板间**：[`https://leidao.github.io/ha-3d-floorplan/`](https://leidao.github.io/ha-3d-floorplan/)（实时切换 6 套主流户型 × 6 套原创视觉主题，拖动 `00:00~24:00` 太阳滑条体验晨昏光影与三大 Tab）。
+- **HACS 自定义仓库安装前端卡片**：在 Home Assistant `HACS -> 右上角菜单 -> 自定义存储库 (Custom repositories)` 填入 `https://github.com/leidao/ha-3d-floorplan`，类别选 **Dashboard**（旧版选 **Lovelace**）；也可直接从 [GitHub Release 直链](https://github.com/leidao/ha-3d-floorplan/releases/latest/download/ha-3d-home-card.js) 下载单文件放入 `/config/www/`。
 - **本地构建启动样板间**：
 ```bash
 npm install && npm run build
 node scripts/serve-static.mjs demo-dist 4173
-# 浏览器打开 http://127.0.0.1:4173 试玩本地四套房样板间
 ```
 
 ---
 
 ## 核心亮点
 
-- **6 套中国主流户型模板 + 37 款全屋定制/大家电预设**：内置 `48㎡` 单身公寓至 `142㎡` 改善大横厅四房共 6 套零错误开箱模板（详见 [`docs/templates-gallery.md`](docs/templates-gallery.md)）。同时支持平面户型图、全屋定制立面/彩平图与手机拍房视频（内置 `extract-video-keyframes.mjs` 零 npm/pip 依赖抽帧拼图）。内置 37 款原创 MIT 参数化低模预设（通顶玄关鞋柜、换鞋凳、餐边水吧柜、满墙电视柜、一门到顶衣柜、U 型橱柜+西厨岛台、飘窗茶席、`2.25m` 壁挂空调、圆柱立式空调、阳台洗烘塔等）。
-- **前景外墙智能降矮 + `256×256` 程序化微质感纹理 + 高度场软光影引擎**：默认清爽高角俯视一览无余，切换三维自由旋转时自动平滑降矮遮挡视线的前景外墙至 `0.42m` 橄榄暖灰封口基座，背面墙与室内墙保持完整立体；运行时确定性生成 `256×256` 四边无缝微纹理（橡木错缝地板、微水泥颗粒、编织地毯、棉麻折痕），搭配高度场白名单柔和接触阴影、隔墙防漏光与 `190ms` 呼吸控灯，静止或切后台 Tab 时 **严格 0 `rAF` 空转**。
-- **旗舰三 Tab 界面 + 6 套原创视觉主题 `<ha-3d-home-card>`**：
-  - **三大保活 Tab（桌面居中胶囊导航 / 手机底部悬浮底栏）**：`3D 户型`（桌面黄金 64/36 双栏、圆形语义房间热点 2D 防碰撞、室内暖杏/室外浅草绿一体温湿度卡、5 项二次确认快捷场景）｜ `设备`（无搜索框清爽吸顶房间栏 + 状态筛选 + 右侧全高滑入 `控制 | 历史 SVG 曲线 | 设置收藏` 抽屉，手势防调光误触）｜ `能源`（严格按需显示：配置 `bindings.energy` 时展示总功率/日月电费、14 天用电柱状图与分设备排行；未配置时自动隐藏整页）；
-  - **6 套一键切换原创 MIT 视觉主题**：`warm-ivory`（暖米白默认）、`midnight-gold`（深邃夜景流金）、`dusk-aurora`（暮紫星光）、`mint-fresh`（清新薄荷奶绿）、`obsidian-pro`（曜石黑控制台）、`glass-minimal`（极简清透白）及 `"auto"` 明暗自适应；
-  - **物理墙控 `fallback` 防假死与按需健康提醒条**：墙上开关断电导致智能灯带 `unavailable` 时，无缝回退控制物理墙控供电并显示紧凑健康提醒直达排障；动态适配空调 `0.5℃ / 1℃` 步长与窗帘 `current_position` 真实到位回报。
-- **防缓存独立部署与 10 秒回滚**：`pack-ha-deploy.mjs` 自动为所有 JS / GLB URL 注入 `?v=<hash8>` 指纹，彻底根治 HA 手机 App WebView 死缓存不刷新；新建独立仪表盘挂载，绝不污染原默认首页。
+- **纯新手与国产 AI（豆包 / DeepSeek）零翻车友好架构（v1.2 升级）**：
+  - **傻瓜简写与自动贴内壁吸附**：支持 `rect: [x, y, 宽, 深]` 免算多边形、`wall: "N"|"S"|"E"|"W"` 门窗自动居中、家具 `against` 完全省略 `x, y` 自动按半墙厚与 ±90° 旋转包围盒贴内壁 0 穿墙、L 型凹房间扫描线必在室内落点；
+  - **`--auto-fix` 容错自愈 + 3 行中文短报错 + 单房增量补丁 `patch-floorplan.mjs`**：自动推回轻微穿墙家具、钳制越界门窗偏移、吸附微缝房间，改单个房间只打局部补丁绝不重写丢房间；
+  - **零端口离线双视图预览页 + 自动写剪贴板**：`compile.mjs --open-preview` 直接生成双击/`file://` 即开的 `<stem>.preview.html`（一键切换 2D 中文尺寸蓝图与可点灯/切日落的 3D 暖米白遥控器）；`pack-ha-deploy.mjs --copy-card-yaml` 自动将卡片配置复制进剪贴板并生成零黑话《新手3步挂进HomeAssistant指南.md》。
+- **6 套中国主流户型模板 + 37 款全屋定制/大家电预设**：内置 `48㎡` 单身公寓至 `142㎡` 改善大横厅四房共 6 套开箱模板（详见 [`docs/templates-gallery.md`](docs/templates-gallery.md)）与 37 款原创 MIT 参数化低模预设，同时支持手机拍房视频零依赖抽帧拼图（`extract-video-keyframes.mjs`）。
+- **前景外墙智能降矮 + `256×256` 微质感纹理 + 高度场软光影引擎**：默认清爽高角俯视，切三维旋转时前景外墙平滑降矮至 `0.42m` 橄榄暖灰基座；静止或切后台 Tab 严格 **0 `rAF` 空转**。
+- **旗舰三 Tab 界面 + 6 套原创视觉主题 + 物理墙控 `fallback` 防假死**：支持 `3D 户型 | 设备 | 能源（按需显示）` 三大保活 Tab、`warm-ivory` 等 6 套主题与墙控断电无缝回退供电控制。
 
 ---
 
-## 完整实战文档导航
+## 文档导航
 
-- 🤖 **[`AGENT_START.md`](AGENT_START.md)**：AI Agent 全自动端到端执行手册（Phase 0 ~ Phase 4 + 后期一句话 5 秒增量热更）
+- 🤖 **[`AGENT_START.md`](AGENT_START.md)**：1 页 AI 总控调度卡（按需挂载 `skills/ha-3d-floorplan/steps/` 下的 4 张 ≤3KB 分步短卡）
 - 🎨 **[`docs/templates-gallery.md`](docs/templates-gallery.md)**：6 套中国主流户型开箱模板（48㎡~142㎡）与 6 套原创视觉主题高清实拍图鉴
-- 🏠 **[`docs/ha-zero-to-one-install.md`](docs/ha-zero-to-one-install.md)**：还没装 HA？HAOS 虚拟机（桥接网络）与 Linux/NAS Docker（`host` 模式）从 0 安装、DNS 自检、异机备份与 Tailscale 远程访问避坑指南
-- 🔌 **[`docs/device-binding-guide.md`](docs/device-binding-guide.md)**：1,000+ 实体去噪、米家重新同步防删与房间错位确认、物理墙控 `fallback` 安全铁律、海尔重复空壳排障、美的空调步长与十大实战指南
-- 📦 **[`docs/external-glb-contract.md`](docs/external-glb-contract.md)**：外部 Blender / Sweet Home 3D `.glb` 模型接入 `ha3dHome` 元数据契约、`cutHeight` 自动削顶与材质兼容边界
-- 📐 **[`schemas/floorplan.schema.json`](schemas/floorplan.schema.json)**：声明式户型 JSON Schema 规范
+- 🏠 **[`docs/ha-zero-to-one-install.md`](docs/ha-zero-to-one-install.md)**：还没装 HA？HAOS 桥接虚拟机与 Linux/NAS Host Docker 从 0 安装避坑指南
+- 🔌 **[`docs/device-binding-guide.md`](docs/device-binding-guide.md)**：1,000+ 实体去噪、物理墙控 `fallback` 安全铁律与多品牌家电排障指南
+- 📦 **[`docs/external-glb-contract.md`](docs/external-glb-contract.md)**：外部 Blender / Sweet Home 3D `.glb` 模型接入 `ha3dHome` 元数据契约
+- 📐 **[`schemas/floorplan.schema.json`](schemas/floorplan.schema.json)**：声明式户型 JSON Schema 规范（含 v1.2 简写字段）
 
 ---
 
 ## 常用 CLI 速查
 
 ```bash
-# 0. 探测当前机器适合装哪种 Home Assistant
-node skills/ha-3d-floorplan/scripts/detect-host-env.mjs
+# 0. 探测本机 HA 安装方案与零环境自举状态（Git / Node / 剪贴板 / 浏览器工具）
+node skills/ha-3d-floorplan/scripts/detect-host-env.mjs --json
 
-# 1. 从手机拍房视频抽取带时间戳角标的关键帧拼图
-node skills/ha-3d-floorplan/scripts/extract-video-keyframes.mjs home-tour.mp4 --out-dir ./.tmp/frames
+# 1. 编译户型：自动修复小偏差并弹开离线 2D+3D 浏览器预览页
+node skills/ha-3d-floorplan/scripts/compile.mjs floorplan.json --out-dir ./build --stem my-home --auto-fix --open-preview
 
-# 2. 校验户型拓扑并生成 2D 蓝图 preview.svg（第一阶段确认）
-node skills/ha-3d-floorplan/scripts/compile.mjs floorplan.json --out-dir ./build --validate-only
+# 2. 按单个房间打增量补丁并刷新 2D+3D 预览（不丢其他房间）
+node skills/ha-3d-floorplan/scripts/patch-floorplan.mjs floorplan.json --patch-json '{"room_furniture":{"master":[{"preset":"wardrobe_full","against":"E"}]}}' --compile --auto-fix --out-dir ./build --stem my-home --open-preview
 
-# 3. 编译带 8 位内容哈希的 glTF 2.0 模型 my-home.<hash8>.glb
-node skills/ha-3d-floorplan/scripts/compile.mjs floorplan.json --out-dir ./build --stem my-home
+# 3. 离线实体清单去噪并自动生成带墙控 fallback 的 bindings.local.json
+node skills/ha-3d-floorplan/scripts/analyze-entities.mjs entities.local.json --floorplan floorplan.json --out-bindings ./bindings.local.json --out-md ./build/entity-guide.md
 
-# 4. 离线实体清单去噪、自动推荐物理墙控 fallback 并输出三步归类表
-node skills/ha-3d-floorplan/scripts/analyze-entities.mjs entities.local.json --out-md ./build/entity-guide.md
+# 4. 防缓存打包、生成新手 3 步指南并自动把卡片配置复制到系统剪贴板
+node skills/ha-3d-floorplan/scripts/pack-ha-deploy.mjs --glb ./build/my-home.<hash8>.glb --bindings ./bindings.local.json --title "我的三维家" --out-dir ./ha-deploy-bundle --copy-card-yaml
 
-# 5. 打包带 ?v=<hash8> 防缓存指纹的 HA 部署包与 10 秒回滚脚本
-node skills/ha-3d-floorplan/scripts/pack-ha-deploy.mjs --glb ./build/my-home.<hash8>.glb --bindings ./bindings.local.json --out-dir ./ha-deploy-bundle
-
-# 6. 开发构建与全量自动化验证
-npm run build         # 构建单文件卡片 dist/ha-3d-home-card.js 与在线样板间 demo-dist/
-npm test              # 运行全套单测（含无 node_modules 临时目录断链实测与真视频抽帧实测）
-npm run test:e2e      # 运行 Playwright 无头 Chromium WebGL E2E 测试
-npm run check:privacy # 运行全仓隐私与 Git 提交邮箱安全扫描
+# 5. 开发构建与全量自动化门禁
+npm run build && npm test && npm run test:e2e && npm run check:privacy
 ```
 
 ---

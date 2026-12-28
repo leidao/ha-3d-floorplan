@@ -8,11 +8,14 @@
  *   - Formats all YAML scalars via strict JSON double-quoted strings (immune to newline/key injection)
  *     and validates Home Assistant `entity_id` syntax.
  *   - Appends `?v=<hash8>` cache-busting query fingerprints to ALL JS & GLB URLs.
+ *   - Emits pure paste-ready `lovelace-card-paste.yaml` + zero-jargon `新手3步挂进HomeAssistant指南.md`,
+ *     and optionally copies `lovelace-card-paste.yaml` to system clipboard via stdin pipe (`--copy-card-yaml`).
  *   - Generates `rollback-ha-3d-home.sh` for 10-second clean removal.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -121,8 +124,132 @@ function sanitizeEntityBindingMap(rawMap, category, invalidEntities) {
 }
 
 /**
+ * Encode clipboard payload bytes for the target OS utility:
+ *   - Windows `clip` / `clip.exe` expects UTF-16LE with `0xFF 0xFE` BOM (raw UTF-8 without BOM is misread as GBK on Chinese Windows!).
+ *   - macOS `pbcopy` and Linux `wl-copy` / `xclip` / `xsel` expect standard UTF-8 bytes.
+ */
+export function encodeClipboardInput(text, cmd) {
+  const str = String(text ?? '');
+  const base = (String(cmd || '').split(/[\\/]/).pop() || '').toLowerCase();
+  if (base === 'clip' || base === 'clip.exe') {
+    return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(str, 'utf16le')]);
+  }
+  return Buffer.from(str, 'utf8');
+}
+
+/**
+ * Safely pipe text into system clipboard using `spawnSync(cmd, args, { input })` (ZERO shell interpolation).
+ * Gracefully returns `{ copied: false, tool: null }` when no clipboard utility is installed (e.g. headless container).
+ */
+export function tryCopyToClipboard(text, options = {}) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+
+  const candidates =
+    options.candidates ||
+    (platform === 'darwin'
+      ? [['pbcopy', []]]
+      : platform === 'win32'
+        ? [
+            ['clip.exe', []],
+            ['clip', []]
+          ]
+        : [
+            ['wl-copy', []],
+            ['xclip', ['-selection', 'clipboard']],
+            ['xsel', ['--clipboard', '--input']],
+            ['pbcopy', []],
+            ['clip.exe', []]
+          ]);
+
+  for (const [cmd, args] of candidates) {
+    try {
+      const inputBuf = encodeClipboardInput(text, cmd);
+      const res = spawnSync(cmd, args, {
+        input: inputBuf,
+        env,
+        stdio: ['pipe', 'ignore', 'ignore'],
+        timeout: 2500,
+        windowsHide: true
+      });
+      if (!res.error && res.status === 0) {
+        return { copied: true, tool: cmd };
+      }
+    } catch {
+      // Try next clipboard binary
+    }
+  }
+  return { copied: false, tool: null };
+}
+
+function buildBeginnerThreeStepGuideMd({
+  mountSubdir,
+  versionedCardResourceUrl,
+  pasteYamlContent,
+  cardCopied
+}) {
+  return `# 新手 3 步把三维户型挂进 Home Assistant（不动你原来的首页）
+
+不用懂任何代码，也不用担心搞坏你现在的页面。按下面页面上的中文按钮点 3 步就行：
+
+---
+
+## 准备动作：把模型文件夹拖进你的 Home Assistant
+1. 打开你平时传文件的工具（比如 Home Assistant 左侧菜单里的 **File editor / Studio Code Server**，或电脑网上邻居里的 **Samba 共享文件夹**）。
+2. 找到里面的 \`www\` 文件夹（如果还没有 \`www\` 文件夹，点新建文件夹建一个，完整路径对应备注：\`/config/www\`）。
+3. 把本打包目录 \`www/\` 下面的 **\`${mountSubdir}\`** 整个文件夹放进 \`www\` 里（放好后里面能看到 \`ha-3d-home-card.js\` 和 \`.glb\` 模型文件，完整路径备注：\`/config/www/${mountSubdir}\`）。
+
+---
+
+## 第 1 步：登记一下 3D 卡片文件（只需第一次做）
+1. 点 Home Assistant 左下角的齿轮图标 **「设置」** → 点 **「仪表盘」**。
+2. 点屏幕**右上角三个竖点「⋮」** → 点 **「资源」**。
+3. 点右下角的 **「+ 添加资源」**：
+   - **网址（URL）** 复制填入下面这一行（自带防缓存尾缀，手机 App 也能秒刷）：
+     \`\`\`text
+     ${versionedCardResourceUrl}
+     \`\`\`
+   - **资源类型** 勾选 **「JavaScript 模块」**，然后点右下角 **「创建」**。
+
+---
+
+## 第 2 步：新建一个独立测试页面（零风险，不碰原来的默认首页）
+1. 退回 **「设置 → 仪表盘」** 页面，点右下角的 **「+ 添加仪表盘」**。
+2. 选择 **「从头开始的新仪表盘」**，标题填 **\`三维家\`**，点 **「创建」**。
+3. 在左侧菜单栏点进刚刚建好的 **「三维家」** 页面。
+
+---
+
+## 第 3 步：添加手动卡片并直接粘贴
+1. 点「三维家」页面**右上角的铅笔图标**（进入编辑模式） → 点右下角 **「+ 添加卡片」**。
+2. 在弹窗里往下拉到最底部，点 **「手动」**（手动配置卡片）。
+3. **把输入框里原有的几行默认字全部删空**，${cardCopied ? '直接按 **`Ctrl + V`**（苹果电脑按 **`Command + V`**）粘贴——AI 刚才已经自动帮你把配置复制进剪贴板了！' : '打开本目录下的 **`lovelace-card-paste.yaml`** 全选复制，或者直接复制下面这段文字粘贴进去：'}
+
+\`\`\`yaml
+${pasteYamlContent.trim()}
+\`\`\`
+
+4. 点 **「保存」** → 再点右上角 **「完成」**，你家的暖米白 3D 交互遥控器就点亮啦！
+
+---
+
+## 不想用了？10 秒恢复原样
+- 在 **「设置 → 仪表盘」** 里把刚建的 **「三维家」** 页面删掉，再把 \`www/${mountSubdir}\` 文件夹删掉（或运行本包里的 \`sh rollback-ha-3d-home.sh\`），你原来的首页和设备不会受一丁点影响。
+`;
+}
+
+/**
  * Package a ready-to-mount HA deployment folder.
- * @param {{ glbPath: string, outDir: string, cardJsPath?: string, bindings?: object, title?: string, mountSubdir?: string }} opts
+ * @param {{
+ *   glbPath: string,
+ *   outDir: string,
+ *   cardJsPath?: string,
+ *   bindings?: object,
+ *   title?: string,
+ *   mountSubdir?: string,
+ *   copyCardYaml?: boolean,
+ *   clipboardOptions?: object
+ * }} opts
  */
 export function packHaDeployBundle(opts) {
   const {
@@ -131,7 +258,9 @@ export function packHaDeployBundle(opts) {
     cardJsPath,
     bindings = {},
     title = '三维家居中控',
-    mountSubdir = 'ha-3d-home'
+    mountSubdir = 'ha-3d-home',
+    copyCardYaml = false,
+    clipboardOptions = {}
   } = opts;
 
   if (!VALID_MOUNT_SUBDIR_RE.test(String(mountSubdir))) {
@@ -147,6 +276,7 @@ export function packHaDeployBundle(opts) {
     path.resolve(process.cwd(), 'ha-3d-home-card.js'),
     path.resolve(process.cwd(), '../ha-3d-home-card.js'),
     path.resolve(process.cwd(), 'dist/ha-3d-home-card.js'),
+    path.resolve(__dirname, '../ha-3d-home-card.js'),
     path.resolve(__dirname, '../../../dist/ha-3d-home-card.js')
   ];
   const resolvedCardJs = cardJsPath
@@ -209,7 +339,7 @@ export function packHaDeployBundle(opts) {
   const standaloneCardConfig = {
     title: safeTitleStr,
     model_url: `./${glbFileName}?v=${glbHash8}`,
-    default_camera: 'axon',
+    default_camera: 'top',
     ...(weatherEntity ? { weather_entity: weatherEntity } : {}),
     bindings: normalizedBindings
   };
@@ -251,7 +381,22 @@ export function packHaDeployBundle(opts) {
 `;
   fs.writeFileSync(path.join(wwwTargetDir, 'index.html'), indexHtml, 'utf8');
 
-  // 2. Lovelace isolated dashboard YAML snippet (every scalar serialized via strict single-line JSON string)
+  // 2. Pure single-card paste YAML (`lovelace-card-paste.yaml`) + full annotated `lovelace-dashboard.yaml`
+  const cardBodyLines = [
+    `type: "custom:ha-3d-home-card"`,
+    `title: ${formatSafeYamlValue(safeTitleStr)}`,
+    `model_url: ${formatSafeYamlValue(versionedModelUrl)}`,
+    `default_camera: "top"`
+  ];
+  if (weatherEntity) {
+    cardBodyLines.push(`weather_entity: ${formatSafeYamlValue(weatherEntity)}`);
+  }
+  cardBodyLines.push(`bindings:${formatSafeYamlValue(normalizedBindings, 2)}`);
+  const pasteYamlContent = cardBodyLines.join('\n') + '\n';
+
+  const cardPasteYamlPath = path.join(resolvedOut, 'lovelace-card-paste.yaml');
+  fs.writeFileSync(cardPasteYamlPath, pasteYamlContent, 'utf8');
+
   const yamlLines = [
     `# =====================================================================`,
     `# HA 3D Floorplan 独立测试仪表盘配置片段 (零破坏挂载 · 严禁覆盖原默认主页)`,
@@ -262,22 +407,33 @@ export function packHaDeployBundle(opts) {
     `#   url: ${versionedCardResourceUrl}`,
     `#   type: module`,
     `#`,
-    `# 第 3 步：新建一个独立仪表盘（例如标题填“三维家”），添加手动卡片并粘贴下方内容：`,
+    `# 第 3 步：新建一个独立仪表盘（例如标题填“三维家”），添加手动卡片并粘贴下方内容`,
+    `#         (也可直接复制旁边的纯净单卡片文件 lovelace-card-paste.yaml)：`,
     ``,
-    `type: "custom:ha-3d-home-card"`,
-    `title: ${formatSafeYamlValue(safeTitleStr)}`,
-    `model_url: ${formatSafeYamlValue(versionedModelUrl)}`,
-    `default_camera: "axon"`
+    ...cardBodyLines
   ];
-  if (weatherEntity) {
-    yamlLines.push(`weather_entity: ${formatSafeYamlValue(weatherEntity)}`);
-  }
-  yamlLines.push(`bindings:${formatSafeYamlValue(normalizedBindings, 2)}`);
   const yamlContent = yamlLines.join('\n') + '\n';
   const yamlPath = path.join(resolvedOut, 'lovelace-dashboard.yaml');
   fs.writeFileSync(yamlPath, yamlContent, 'utf8');
 
-  // 3. 10-second clean rollback script
+  // Optional safe stdin clipboard copy
+  let clipboard = { attempted: false, copied: false, tool: null };
+  if (copyCardYaml) {
+    const clipRes = tryCopyToClipboard(pasteYamlContent, clipboardOptions);
+    clipboard = { attempted: true, copied: clipRes.copied, tool: clipRes.tool };
+  }
+
+  // 3. Zero-jargon beginner 3-step visual walkthrough Markdown
+  const beginnerGuidePath = path.join(resolvedOut, '新手3步挂进HomeAssistant指南.md');
+  const beginnerGuideContent = buildBeginnerThreeStepGuideMd({
+    mountSubdir,
+    versionedCardResourceUrl,
+    pasteYamlContent,
+    cardCopied: clipboard.copied
+  });
+  fs.writeFileSync(beginnerGuidePath, beginnerGuideContent, 'utf8');
+
+  // 4. 10-second clean rollback script
   const rollbackSh = `#!/usr/bin/env sh
 # HA 3D Floorplan 10 秒无痕回滚卸载脚本
 # 用法: sh rollback-ha-3d-home.sh [/config]
@@ -308,11 +464,14 @@ echo "[rollback] 请在 Home Assistant「设置 -> 仪表盘」中删除新建�
     versionedCardResourceUrl,
     versionedModelUrl,
     webpageUrl: `${localBaseUrl}/index.html?v=${glbHash8}`,
+    clipboard,
     invalidEntities,
     warnings,
     files: {
       wwwDir: wwwTargetDir,
       lovelaceYaml: yamlPath,
+      lovelaceCardPasteYaml: cardPasteYamlPath,
+      beginnerGuideMd: beginnerGuidePath,
       rollbackScript: rollbackPath
     }
   };
@@ -332,6 +491,7 @@ function runCli() {
   let bindingsPath = null;
   let outDir = './ha-deploy-bundle';
   let title = '三维家居中控';
+  let copyCardYaml = false;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -340,8 +500,11 @@ function runCli() {
     else if (a === '--bindings' && args[i + 1]) bindingsPath = args[++i];
     else if (a === '--out-dir' && args[i + 1]) outDir = args[++i];
     else if (a === '--title' && args[i + 1]) title = args[++i];
+    else if (a === '--copy-card-yaml') copyCardYaml = true;
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: node pack-ha-deploy.mjs --glb <floorplan.hash.glb> [--bindings bindings.local.json] [--card-js dist/ha-3d-home-card.js] [--title "我的家"] [--out-dir ./ha-deploy-bundle]');
+      console.log(
+        'Usage: node pack-ha-deploy.mjs --glb <floorplan.hash.glb> [--bindings bindings.local.json] [--card-js dist/ha-3d-home-card.js] [--title "我的家"] [--out-dir ./ha-deploy-bundle] [--copy-card-yaml]'
+      );
       process.exit(0);
     } else if (!a.startsWith('-') && !glbPath) {
       glbPath = a;
@@ -374,15 +537,25 @@ function runCli() {
       cardJsPath,
       bindings,
       title,
-      outDir
+      outDir,
+      copyCardYaml
     });
 
     console.log(`[pack-ha-deploy] 部署包已就绪 -> ${path.resolve(outDir)}`);
     console.log(`  - 静态目录:   ${manifest.files.wwwDir} (复制到 HA 的 /config/www/${manifest.mountSubdir})`);
     console.log(`  - 资源 URL:   ${manifest.versionedCardResourceUrl}`);
     console.log(`  - 模型 URL:   ${manifest.versionedModelUrl}`);
-    console.log(`  - 卡片配置:   ${manifest.files.lovelaceYaml}`);
+    console.log(`  - 纯净粘贴卡: ${manifest.files.lovelaceCardPasteYaml}`);
+    console.log(`  - 新手 3 步卡: ${manifest.files.beginnerGuideMd}`);
+    console.log(`  - 完整配置:   ${manifest.files.lovelaceYaml}`);
     console.log(`  - 一键回滚:   ${manifest.files.rollbackScript}`);
+    if (copyCardYaml) {
+      if (manifest.clipboard.copied) {
+        console.log(`✅ 卡片配置已自动复制到剪贴板，去 HA 点手动卡片直接粘贴即可`);
+      } else {
+        console.log(`  - [剪贴板提示] 当前系统未检测到剪贴板命令，请直接复制文件内容: ${manifest.files.lovelaceCardPasteYaml}`);
+      }
+    }
     if (manifest.invalidEntities.length > 0) {
       console.warn(`  - [提示] 已自动过滤 ${manifest.invalidEntities.length} 个格式非法的 entity_id`);
     }

@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency read-only host environment detector for Phase 0 Home Assistant setup.
- * Detects OS family (macOS / Windows / Linux / Synology DSM / QNAP QTS / Proxmox VE),
- * CPU architecture, total RAM, and installed hypervisors/container runtimes.
+ * Zero-dependency read-only host environment & zero-env bootstrap detector.
+ * Detects:
+ *   1. OS family (macOS / Windows / Linux / Synology DSM / QNAP QTS / Proxmox VE), CPU arch, RAM & hypervisors.
+ *   2. Zero-env bootstrap readiness (`bootstrap`): `git` availability + GitHub zip fallback URL/command,
+ *      `node` version + OS auto-install command, system clipboard tool (`pbcopy`/`clip`/`wl-copy`/`xclip`),
+ *      and system browser opener (`open`/`cmd /c start`/`xdg-open`).
  * Collects ZERO personal identifiers (no hostname, username, MAC, or IP).
  */
 import fs from 'node:fs';
@@ -11,16 +14,18 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-function commandExists(cmd) {
+const REPO_FALLBACK_ZIP_URL = 'https://github.com/leidao/ha-3d-floorplan/archive/refs/heads/main.zip';
+
+function commandExists(cmd, customEnv = process.env) {
   const isWin = process.platform === 'win32';
   const checker = isWin ? 'where' : 'which';
   const extraPaths = isWin
     ? []
     : ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
-  const envPath = [process.env.PATH || '', ...extraPaths].filter(Boolean).join(path.delimiter);
+  const envPath = [customEnv.PATH || '', ...extraPaths].filter(Boolean).join(path.delimiter);
   try {
     execFileSync(checker, [cmd], {
-      env: { ...process.env, PATH: envPath },
+      env: { ...customEnv, PATH: envPath },
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 1500
     });
@@ -41,6 +46,85 @@ function detectLinuxVariant() {
     return 'qnap-nas';
   }
   return 'linux';
+}
+
+function detectBootstrapReadiness(platform, overrides = null) {
+  const hasTool = (name) => {
+    if (overrides?.tools && Object.hasOwn(overrides.tools, name)) {
+      return Boolean(overrides.tools[name]);
+    }
+    return commandExists(name);
+  };
+
+  const gitAvailable = overrides?.gitAvailable ?? hasTool('git');
+  const rawNodeVer = String(overrides?.nodeVersion || process.versions.node || '0.0.0').replace(/^v/i, '');
+  const nodeMajor = Number.parseInt(rawNodeVer.split('.')[0], 10) || 0;
+
+  let nodeInstallCommand;
+  if (platform === 'win32') {
+    nodeInstallCommand =
+      'winget install OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements';
+  } else if (platform === 'darwin') {
+    nodeInstallCommand = hasTool('brew')
+      ? 'brew install node@22'
+      : 'curl -fsSL -L https://nodejs.org/dist/v22.14.0/node-v22.14.0.pkg -o /tmp/nodejs-lts.pkg && open /tmp/nodejs-lts.pkg';
+  } else {
+    nodeInstallCommand =
+      'curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs';
+  }
+
+  const fallbackDownloadCmd =
+    platform === 'win32'
+      ? `powershell -NoProfile -Command "Invoke-WebRequest -Uri '${REPO_FALLBACK_ZIP_URL}' -OutFile ha-3d-floorplan.zip; Expand-Archive -Force ha-3d-floorplan.zip ."`
+      : `curl -fsSL -L ${REPO_FALLBACK_ZIP_URL} -o ha-3d-floorplan.zip && unzip -q -o ha-3d-floorplan.zip`;
+
+  let clipboardTool = null;
+  if (platform === 'darwin') {
+    if (hasTool('pbcopy')) clipboardTool = 'pbcopy';
+  } else if (platform === 'win32') {
+    if (overrides?.tools ? hasTool('clip') : true) clipboardTool = 'clip';
+  } else {
+    for (const cand of ['wl-copy', 'xclip', 'xsel', 'pbcopy']) {
+      if (hasTool(cand)) {
+        clipboardTool = cand;
+        break;
+      }
+    }
+  }
+
+  let browserOpener = null;
+  if (platform === 'darwin') {
+    if (overrides?.tools ? hasTool('open') : fs.existsSync('/usr/bin/open') || hasTool('open')) {
+      browserOpener = 'open';
+    }
+  } else if (platform === 'win32') {
+    browserOpener = 'rundll32.exe';
+  } else if (hasTool('xdg-open')) {
+    browserOpener = 'xdg-open';
+  }
+
+  return {
+    git: {
+      available: gitAvailable,
+      fallbackZipUrl: REPO_FALLBACK_ZIP_URL,
+      fallbackDownloadCommand: fallbackDownloadCmd
+    },
+    node: {
+      version: rawNodeVer,
+      major: nodeMajor,
+      minimumRequired: '>=20.0.0',
+      meetsMinimum: nodeMajor >= 20,
+      installCommand: nodeInstallCommand
+    },
+    clipboard: {
+      available: Boolean(clipboardTool),
+      tool: clipboardTool
+    },
+    browserOpener: {
+      available: Boolean(browserOpener),
+      tool: browserOpener
+    }
+  };
 }
 
 export function detectHostEnvironment(overrides = null) {
@@ -71,6 +155,7 @@ export function detectHostEnvironment(overrides = null) {
     docker: commandExists('docker')
   };
 
+  const bootstrap = detectBootstrapReadiness(platform, overrides);
   const warnings = [];
   let primaryRoute;
   let fallbackRoute = null;
@@ -93,13 +178,13 @@ export function detectHostEnvironment(overrides = null) {
       reasons: [
         '自带完整 Supervisor、加载项商店与官方一键升级',
         '内置每日自动全量加密备份',
-        '桥接网络下局域网 mDNS / 广播自动发现米家、美的、海尔与 HomeKit 设备成功率远高于 NAT'
+        '桥接网络下局域网 mDNS / 广播自动发现米家、美的、海尔等智能设备成功率远高于 NAT'
       ]
     };
 
     if (runtimes.docker) {
       warnings.push(
-        '检测到本机装有 macOS Docker：严禁新手用 macOS Docker Desktop 部署 HA Core！其虚拟层 NAT 会阻断局域网设备广播发现（无法直接扫到米家/HomeKit），且缺少 Supervisor 加载项商店与原生全量备份。'
+        '检测到本机装有 macOS Docker：严禁新手用 macOS Docker Desktop 部署 HA Core！其虚拟层 NAT 会阻断局域网设备广播发现，且缺少 Supervisor 加载项商店与原生全量备份。'
       );
     }
   } else if (osFamily === 'windows') {
@@ -151,7 +236,6 @@ export function detectHostEnvironment(overrides = null) {
       notes: '内存紧张 (<= 4GB) 或不支持虚拟机时的轻量备选；需手动将 HACS 解压到 /config/custom_components/hacs 并自行规划 /config 定期异机备份。'
     };
   } else {
-    // Generic Linux host / mini-PC
     primaryRoute = {
       method: runtimes.kvmLibvirt ? 'haos-vm' : 'haos-baremetal-or-vm',
       hypervisor: runtimes.kvmLibvirt ? 'KVM / libvirt (Bridged)' : '闲置小主机直刷 HAOS 镜像或 KVM 桥接虚拟机',
@@ -183,6 +267,7 @@ export function detectHostEnvironment(overrides = null) {
       cpuCores,
       totalMemGb
     },
+    bootstrap,
     detectedRuntimes: runtimes,
     primaryRoute,
     fallbackRoute,
@@ -202,6 +287,9 @@ function runCli() {
   }
 
   console.log(`[detect-host-env] 系统: ${result.host.osFamily} (${result.host.arch}, ${result.host.cpuCores} 核, ${result.host.totalMemGb} GB 内存)`);
+  console.log(
+    `[零环境自检] Node v${result.bootstrap.node.version} (${result.bootstrap.node.meetsMinimum ? '满足 >=20' : '需升级: ' + result.bootstrap.node.installCommand}) · Git: ${result.bootstrap.git.available ? '可用' : '未装 (走 zip 直链)'} · 剪贴板: ${result.bootstrap.clipboard.tool || '无'} · 浏览器启动: ${result.bootstrap.browserOpener.tool || '无'}`
+  );
   console.log(`[推荐首选方案] ${result.primaryRoute.method} — ${result.primaryRoute.hypervisor}`);
   console.log(`  - 镜像类型: ${result.primaryRoute.imageArch}`);
   console.log(`  - 网络模式: ${result.primaryRoute.networkMode}`);

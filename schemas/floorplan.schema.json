@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/leidao/ha-3d-floorplan/main/schemas/floorplan.schema.json",
-  "title": "HA 3D Floorplan Schema v1.0",
-  "description": "Declarative 2D room-polygon floorplan definition (meters, X=East, Y=South) compiled deterministically into a warm-minimalist glTF 2.0 binary (.glb) with embedded ha3dHome runtime metadata.",
+  "title": "HA 3D Floorplan Schema v1.2",
+  "description": "Declarative 2D room-polygon or beginner shorthand floorplan definition (meters, X=East, Y=South) compiled deterministically into a warm-minimalist glTF 2.0 binary (.glb) with embedded ha3dHome runtime metadata.",
   "type": "object",
-  "required": ["units", "rooms"],
+  "required": ["rooms"],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
@@ -24,6 +24,7 @@
     "units": {
       "type": "string",
       "enum": ["m"],
+      "default": "m",
       "description": "Plan coordinates must be in meters (m). X points East (right), Y points South (down)."
     },
     "north_deg": {
@@ -95,7 +96,11 @@
       "maxItems": 32,
       "items": {
         "type": "object",
-        "required": ["id", "name", "type", "polygon"],
+        "required": ["id", "name", "type"],
+        "anyOf": [
+          { "required": ["polygon"] },
+          { "required": ["rect"] }
+        ],
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,48}$" },
@@ -114,6 +119,13 @@
               "corridor",
               "storage"
             ]
+          },
+          "rect": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": { "type": "number" },
+            "description": "Shorthand axis-aligned rectangle [x, y, width, depth] in meters (width > 0.2, depth > 0.2)."
           },
           "polygon": {
             "type": "array",
@@ -160,8 +172,34 @@
             "items": { "type": "string" }
           },
           "room": { "type": "string" },
+          "wall": {
+            "type": "string",
+            "enum": [
+              "N", "S", "E", "W",
+              "n", "s", "e", "w",
+              "north", "south", "east", "west",
+              "NORTH", "SOUTH", "EAST", "WEST"
+            ],
+            "description": "Cardinal wall direction shorthand (avoids counting polygon edge index)."
+          },
+          "wall_index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional 0-based segment selector when an L-shaped room has multiple segments facing the same direction."
+          },
           "edge": { "type": "integer", "minimum": 0 },
-          "offset": { "type": "number", "minimum": 0, "default": 0 },
+          "align": {
+            "type": "string",
+            "enum": ["center", "left", "right"],
+            "default": "center",
+            "description": "Auto-align opening along wall segment when numeric offset is omitted."
+          },
+          "offset_m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Optional additional offset (m) relative to align."
+          },
+          "offset": { "type": "number", "minimum": 0 },
           "width": {
             "oneOf": [
               { "type": "number", "exclusiveMinimum": 0.1, "maximum": 15 },
@@ -191,7 +229,7 @@
       "default": [],
       "items": {
         "type": "object",
-        "required": ["preset", "room", "x", "y"],
+        "required": ["preset", "room"],
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,48}$" },
@@ -246,6 +284,16 @@
           "height": { "type": "number", "exclusiveMinimum": 0.02, "maximum": 15 },
           "against": { "type": "string", "enum": ["N", "S", "E", "W"] },
           "facing": { "type": "string", "enum": ["N", "S", "E", "W"] },
+          "align": {
+            "type": "string",
+            "enum": ["center", "left", "right"],
+            "default": "center",
+            "description": "Tangential alignment along wall when x,y are omitted and against is set."
+          },
+          "offset_m": {
+            "type": "number",
+            "description": "Optional tangential offset (m) along wall relative to align."
+          },
           "mirror": { "type": "boolean", "default": false },
           "elevation": { "type": "number", "minimum": 0, "maximum": 8 },
           "elevation_m": { "type": "number", "minimum": 0, "maximum": 8 }
@@ -257,7 +305,7 @@
       "default": [],
       "items": {
         "type": "object",
-        "required": ["id", "name", "room", "kind", "position"],
+        "required": ["room", "kind"],
         "additionalProperties": false,
         "properties": {
           "id": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,48}$" },
@@ -266,9 +314,10 @@
           "kind": { "type": "string", "enum": ["ceiling", "spot", "strip", "lamp"] },
           "position": {
             "type": "array",
-            "minItems": 3,
+            "minItems": 2,
             "maxItems": 3,
-            "items": { "type": "number" }
+            "items": { "type": "number" },
+            "description": "Optional [x, y_height, z] (or 2D [x, z] auto-expanded to ceiling/lamp height). When omitted, auto-centers at guaranteed room interior point."
           },
           "target": {
             "type": "array",
