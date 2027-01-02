@@ -629,7 +629,7 @@ export async function createFloorplanViewer({
       stencil: false,
       depth: true,
       powerPreference: 'low-power',
-      preserveDrawingBuffer: false
+      preserveDrawingBuffer: !isMobile
     };
     return typeof rendererFactory === 'function'
       ? rendererFactory(glOpts)

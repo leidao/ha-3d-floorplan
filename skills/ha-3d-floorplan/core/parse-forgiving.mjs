@@ -51,8 +51,10 @@ const FULLWIDTH_PUNCT_MAP = Object.freeze({
   '【': '[',
   '】': ']',
   '；': ';',
+  '｜': '|',
   '、': ',',
-  '．': '.'
+  '．': '.',
+  '－': '-'
 });
 
 function fmtNum(n) {

@@ -13,7 +13,7 @@ import {
   IDB_STORES,
   fnv1aHex,
   formatDoubaoFixPrompt as fallbackFormatDoubaoFixPrompt
-} from '../../skills/ha-3d-floorplan/core/index.mjs';
+} from '../../skills/ha-3d-floorplan/core/runtime.mjs';
 
 export { IDB_STORES, fnv1aHex };
 
@@ -35,7 +35,7 @@ export async function loadFloorplanCore() {
   if (customCoreLoader) {
     return customCoreLoader();
   }
-  return import('../../skills/ha-3d-floorplan/core/index.mjs');
+  return import('../../skills/ha-3d-floorplan/core/runtime.mjs');
 }
 
 /**

@@ -295,7 +295,7 @@ export class Ha3dHomeCard extends BaseHtmlElement {
       default_camera: rawConfig.default_camera === 'axon' ? 'axon' : 'top',
       theme: configuredTheme,
       low_power: Boolean(rawConfig.low_power),
-      ac_airflow: rawConfig.ac_airflow !== false,
+      ac_airflow: rawConfig.ac_airflow === true,
       motion_enabled: rawConfig.motion_enabled !== false,
       battery_threshold: batteryThreshold,
       weather_entity:
@@ -1300,14 +1300,20 @@ export class Ha3dHomeCard extends BaseHtmlElement {
       startedAt: now,
       expiresAt: now + COVER_STOP_ACTIVE_WINDOW_MS
     });
-    // Re-render immediately so the 12-second `暂停` stop button surfaces while keeping reportedPos honest!
-    this._renderAllUi(true);
+    // For open/close buttons re-render immediately so the 12-second `暂停` stop button surfaces;
+    // for range slider `set_cover_position`, wait for the 60ms debounce so we never destroy the active <input> mid-drag!
+    if (service !== 'set_cover_position') {
+      this._renderAllUi(true);
+    }
 
     const existingTimer = this._debounceTimers.get(entityId);
     if (existingTimer) clearTimeout(existingTimer);
 
     const timer = setTimeout(() => {
       this._debounceTimers.delete(entityId);
+      if (service === 'set_cover_position') {
+        this._renderAllUi(true);
+      }
       if (typeof this._hass?.callService === 'function') {
         Promise.resolve(
           this._hass.callService('cover', service, { entity_id: entityId, ...serviceData })
