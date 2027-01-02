@@ -1,15 +1,21 @@
 /**
- * Right-Side Full-Height Slide-Over Drawer for <ha-3d-home-card>:
+ * Right-Side Full-Height Slide-Over Drawer for <ha-3d-home-card> (`src/card/device-drawer.js`):
  *   Mode 1: Single Device Detail Drawer (`控制` | `历史` | `设置`)
+ *     - Capability-driven `climate.*` 3x2 one-tap presets (240ms sequential multi-step) + optional group sync
+ *     - Semantic `cover.*` position presets (25%/50%/75%) + multi-curtain batch open/close
+ *     - Capability-driven `light.*` 4 color-temp presets (5000K / 4000K / 3000K / 2700K 10%)
+ *     - Universal `quick_actions` YAML multi-step buttons with `confirm` anti-misfire guard
  *   Mode 2: Pragmatic Scene Secondary Confirmation Drawer (`回家` / `离家` / `灯光全开` / `灯光全关` / `空调全关`)
- *
- * UX Guarantees:
- *   - Warm brown ~39% translucent backdrop with light blur + background scroll lock.
- *   - Touch/pointer swipe-right to dismiss, strictly EXCLUDING `<input type="range">` slider areas so dimming never accidentally closes the drawer.
- *   - Deterministic mock/fallback SVG history line chart & on/off timeline (6h / 24h / 72h), or live `hass.callApi('GET', 'history/period/...')` when connected to real HA.
- *   - Local browser `localStorage` favorite toggle immediately synced to Tab 1 & Tab 2.
  */
 import { el, svgEl, parseDeviceBinding } from './dom.js';
+import {
+  normalizeQuickActions,
+  deriveClimateQuickPresets,
+  deriveCoverCapabilities,
+  deriveLightColorTempPresets
+} from './entity-catalog.js';
+
+export const QUICK_STEP_DELAY_MS = 240;
 
 export const PRAGMATIC_SCENES = Object.freeze([
   {
@@ -39,6 +45,37 @@ export const PRAGMATIC_SCENES = Object.freeze([
   }
 ]);
 
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Sequentially dispatch multi-step Home Assistant service calls with `delayMs` spacing (default 240ms).
+ */
+export async function executeSequentialSteps(
+  steps = [],
+  { callService, delayMs = QUICK_STEP_DELAY_MS, sleepFn = defaultSleep } = {}
+) {
+  if (!Array.isArray(steps) || steps.length === 0 || typeof callService !== 'function') {
+    return { executed: 0 };
+  }
+  let executed = 0;
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (!step || !step.domain || !step.service) continue;
+    if (executed > 0 && delayMs > 0) {
+      await sleepFn(delayMs);
+    }
+    const payload = {
+      ...(step.entityId ? { entity_id: step.entityId } : {}),
+      ...(step.data || {})
+    };
+    await callService(step.domain, step.service, payload);
+    executed++;
+  }
+  return { executed };
+}
+
 export function resolveMappedSceneEntity(scenesConfig, sceneId) {
   if (!scenesConfig || !sceneId) return null;
   let rawSpec = null;
@@ -55,10 +92,7 @@ export function resolveMappedSceneEntity(scenesConfig, sceneId) {
 
 /**
  * Dynamically filter built-in pragmatic quick scenes by bound device domains and explicit
- * `bindings.scenes` overrides:
- *   - 0 bound `climate` entities & no custom `ac_off` -> auto-hide `空调全关`
- *   - 0 bound `light` / `switch` entities & no custom `lights_on` / `lights_off` / `home` -> auto-hide light scenes
- *   - 0 executable scenes remaining -> caller auto-hides the entire `快捷场景` block
+ * `bindings.scenes` overrides.
  */
 export function filterPragmaticScenes(items = [], scenesConfig = null) {
   const safeItems = Array.isArray(items) ? items : [];
@@ -128,13 +162,17 @@ export function buildDeterministicHistorySeries(item, hours = 24, nowMs = Date.n
         : '开关状态历史';
 
   const curVal = isClimate
-    ? (Number.isFinite(st.attributes?.current_temperature)
-        ? st.attributes.current_temperature
-        : (Number.isFinite(st.attributes?.temperature) ? st.attributes.temperature : 24.5))
+    ? Number.isFinite(st.attributes?.current_temperature)
+      ? st.attributes.current_temperature
+      : Number.isFinite(st.attributes?.temperature)
+        ? st.attributes.temperature
+        : 24.5
     : isCover
-      ? (Number.isFinite(st.attributes?.current_position)
-          ? st.attributes.current_position
-          : (st.state === 'open' ? 100 : 0))
+      ? Number.isFinite(st.attributes?.current_position)
+        ? st.attributes.current_position
+        : st.state === 'open'
+          ? 100
+          : 0
       : st.state === 'on'
         ? Math.max(10, Math.round(((st.attributes?.brightness ?? 255) / 255) * 100))
         : 0;
@@ -164,9 +202,9 @@ export function buildDeterministicHistorySeries(item, hours = 24, nowMs = Date.n
         value = Math.max(0, Math.min(100, Math.round(dayOpen + ripple * 15)));
         isOn = value > 5;
       } else {
-        // Evening active lighting window (18:00 - 23:30) + brief morning window
-        const eveningOn = (localHour >= 18 && localHour <= 23.4) || (localHour >= 6.8 && localHour <= 8.0);
-        isOn = eveningOn || ((seed + i) % 9 === 0);
+        const eveningOn =
+          (localHour >= 18 && localHour <= 23.4) || (localHour >= 6.8 && localHour <= 8.0);
+        isOn = eveningOn || (seed + i) % 9 === 0;
         if (isDimmableLight) {
           value = isOn ? Math.max(25, Math.min(100, Math.round(74 + ripple * 22))) : 0;
         } else {
@@ -194,7 +232,9 @@ export function buildDeterministicHistorySeries(item, hours = 24, nowMs = Date.n
   const lastIsOn = points[points.length - 1]?.isOn ?? false;
   const currentDisplay = hasContinuousLine
     ? `${continuousPoints[continuousPoints.length - 1]?.value ?? 0}${unit}`
-    : (lastIsOn ? '已开启' : '已关闭');
+    : lastIsOn
+      ? '已开启'
+      : '已关闭';
 
   return {
     unit,
@@ -210,7 +250,6 @@ export function buildDeterministicHistorySeries(item, hours = 24, nowMs = Date.n
 
 /**
  * Parse real Home Assistant `history/period` API payload into continuous points & real binarySegments.
- * Never coerces string states like `"cool"` or `"on"` into `100°C`, and never mixes synthetic segments.
  */
 export function parseRealHaHistorySeries(item, rawApiData, hours = 24, nowMs = Date.now()) {
   if (!Array.isArray(rawApiData) || !Array.isArray(rawApiData[0]) || rawApiData[0].length === 0) {
@@ -261,7 +300,6 @@ export function parseRealHaHistorySeries(item, rawApiData, hours = 24, nowMs = D
   }
   const winSpan = Math.max(1000, winEnd - winStart);
 
-  // Recompute binarySegments strictly from real HA history entries
   const binarySegments = [];
   if (validRows[0].tMs > winStart) {
     const preEnd = Math.min(1, (validRows[0].tMs - winStart) / winSpan);
@@ -312,8 +350,6 @@ export function parseRealHaHistorySeries(item, rawApiData, hours = 24, nowMs = D
   const sawBrightnessAttr =
     isLight && validRows.some((r) => Number.isFinite(Number(r.attributes?.brightness)));
 
-  // For climate.*, NEVER mix `current_temperature` and target `temperature` on the same curve:
-  // use `current_temperature` uniformly if present anywhere in the history window, else fall back to `temperature`
   const hasAnyClimateCurrentTemp =
     isClimate &&
     validRows.some((r) => {
@@ -325,7 +361,9 @@ export function parseRealHaHistorySeries(item, rawApiData, hours = 24, nowMs = D
   const climateAttrKey = hasAnyClimateCurrentTemp ? 'current_temperature' : 'temperature';
 
   const resolvedMetricLabel = isClimate
-    ? (hasAnyClimateCurrentTemp ? '实测室温历史' : '目标设定温度历史')
+    ? hasAnyClimateCurrentTemp
+      ? '实测室温历史'
+      : '目标设定温度历史'
     : metricLabel;
   const interpolation =
     isCover || isLight || (isClimate && !hasAnyClimateCurrentTemp) ? 'step' : 'linear';
@@ -379,8 +417,6 @@ export function parseRealHaHistorySeries(item, rawApiData, hours = 24, nowMs = D
   const stillOnlineAtEnd =
     latestRow.stateStr !== 'unavailable' && latestRow.stateStr !== 'unknown';
 
-  // Extend the last recorded state horizontally to `winEnd` (now) when the device still holds that state,
-  // preventing curves (e.g., a lamp turned on at 08:00 and still lit now) from cutting off early at 08:00!
   if (points.length >= 1 && stillOnlineAtEnd && points[points.length - 1].tMs < winEnd) {
     const tail = points[points.length - 1];
     points.push({
@@ -399,7 +435,9 @@ export function parseRealHaHistorySeries(item, rawApiData, hours = 24, nowMs = D
   const hasContinuousLine = points.length >= 2;
   const currentDisplay = hasContinuousLine
     ? `${points[points.length - 1].value}${unit}`
-    : (latestRow.isOn ? '已开启' : '已关闭');
+    : latestRow.isOn
+      ? '已开启'
+      : '已关闭';
 
   return {
     unit: hasContinuousLine ? unit : '',
@@ -454,7 +492,6 @@ function renderHistorySvgChart(series, hours) {
     'aria-label': `${series.metricLabel} (${hours}小时)`
   });
 
-  // Horizontal guide lines
   for (const frac of [0, 0.5, 1]) {
     const y = padT + plotH * (1 - frac);
     const labelVal = minV + (maxV - minV) * frac;
@@ -513,7 +550,6 @@ function renderHistorySvgChart(series, hours) {
     svgEl('path', { d: lineD, class: 'chart-line-stroke' })
   );
 
-  // Latest endpoint dot
   const last = coords[coords.length - 1];
   if (last) {
     svg.append(
@@ -526,7 +562,6 @@ function renderHistorySvgChart(series, hours) {
     );
   }
 
-  // Time axis labels (start, mid, now)
   const axisTicks = hasWinBounds
     ? [
         { x: padL, anchor: 'start', text: formatClockLabel(series.winStart, hours) },
@@ -567,7 +602,10 @@ export function createDeviceDrawerController({
   onToggleFavorite,
   getHass,
   getNowMs,
-  onConfirmScene
+  onConfirmScene,
+  onCallStep = null,
+  onCoverAction = null,
+  sleepFn = defaultSleep
 }) {
   const backdropEl = el('div', 'drawer-backdrop');
   backdropEl.hidden = true;
@@ -601,6 +639,17 @@ export function createDeviceDrawerController({
   let latestItems = [];
   let historyReqSeq = 0;
 
+  async function dispatchStep(domain, service, payload) {
+    if (typeof onCallStep === 'function') {
+      return onCallStep(domain, service, payload);
+    }
+    const hass = getHass?.();
+    if (typeof hass?.callService === 'function') {
+      return hass.callService(domain, service, payload);
+    }
+    return undefined;
+  }
+
   function close() {
     if (!openState) return;
     historyReqSeq++;
@@ -616,11 +665,12 @@ export function createDeviceDrawerController({
   backdropEl.addEventListener('click', () => close());
   closeBtn.addEventListener('click', () => close());
 
-  // Swipe-right to close gesture (strictly excludes `<input type="range">` & `.slider-row` to prevent dimming misfires!)
+  // Swipe-right to close gesture (strictly excludes `<input type="range">` & `.slider-row`)
   let gestureStart = null;
   panelEl.addEventListener('pointerdown', (ev) => {
     if (!openState) return;
     if (
+      typeof Element !== 'undefined' &&
       ev.target instanceof Element &&
       ev.target.closest('input[type="range"], .slider-row, .slider-input')
     ) {
@@ -713,7 +763,7 @@ export function createDeviceDrawerController({
   }
 
   function openDevice(item, itemsSnapshot = [], initialSubTab = 'control') {
-    latestItems = itemsSnapshot;
+    latestItems = itemsSnapshot.length ? itemsSnapshot : [item];
     historyReqSeq++;
     openState = {
       mode: 'device',
@@ -725,7 +775,10 @@ export function createDeviceDrawerController({
       loadedKey: null,
       historyStatus: 'idle',
       liveHistorySeries: null,
-      lastRealHaMode: isRealHaHistoryMode(getHass?.())
+      lastRealHaMode: isRealHaHistoryMode(getHass?.()),
+      syncClimateGroup: false,
+      pendingConfirmActionId: null,
+      quickFeedback: ''
     };
     backdropEl.hidden = false;
     panelEl.hidden = false;
@@ -757,7 +810,6 @@ export function createDeviceDrawerController({
     latestItems = itemsSnapshot;
     if (!openState || openState.mode !== 'device') return;
     if (openState.subTab === 'control') {
-      // Avoid rebuilding if user is actively dragging a range slider inside drawer
       const activeTag = panelEl.getRootNode()?.activeElement;
       if (activeTag && panelEl.contains(activeTag) && activeTag.tagName === 'INPUT') {
         return;
@@ -766,7 +818,9 @@ export function createDeviceDrawerController({
     } else if (openState.subTab === 'history') {
       const realModeNow = isRealHaHistoryMode(getHass?.());
       const curItem = latestItems.find((it) => it.entityId === openState.entityId);
-      const curKey = curItem ? `${curItem.activeEntityId || curItem.entityId}:${openState.historyHours}` : null;
+      const curKey = curItem
+        ? `${curItem.activeEntityId || curItem.entityId}:${openState.historyHours}`
+        : null;
       if (
         realModeNow !== openState.lastRealHaMode ||
         (realModeNow && curKey && openState.loadedKey !== curKey && openState.loadingKey !== curKey)
@@ -798,11 +852,14 @@ export function createDeviceDrawerController({
     chartHead.append(el('span', 'chart-card-title', series.metricLabel), rightMeta);
     chartCard.append(chartHead);
 
-    if (series.hasContinuousLine !== false && Array.isArray(series.points) && series.points.length >= 2) {
+    if (
+      series.hasContinuousLine !== false &&
+      Array.isArray(series.points) &&
+      series.points.length >= 2
+    ) {
       chartCard.append(renderHistorySvgChart(series, hours));
     }
 
-    // Binary on/off ribbon timeline
     const timelineWrap = el('div', 'binary-timeline-wrap');
     timelineWrap.append(el('span', 'timeline-caption', '运行时段分布'));
     const bar = el('div', 'binary-timeline-bar');
@@ -815,6 +872,289 @@ export function createDeviceDrawerController({
     timelineWrap.append(bar);
     chartCard.append(timelineWrap);
     return chartCard;
+  }
+
+  function appendEnhancedControls(ctrlWrap, item) {
+    const curStateRef = openState;
+    if (!item || !curStateRef) return;
+
+    // 1. Standard `light.*` 4 Color-Temperature Presets
+    if (item.kind === 'light' && !item.isOffline && !item.usingFallback) {
+      const ctPresets = deriveLightColorTempPresets(item.stateObj);
+      if (ctPresets.length > 0) {
+        const ctCard = el('div', 'drawer-info-card');
+        ctCard.setAttribute('data-testid', 'light-ct-presets');
+        ctCard.append(el('div', 'drawer-meta-label', '快捷色温场景'));
+        const row = el('div', 'quick-presets-grid grid-2col');
+        for (const p of ctPresets) {
+          const btn = el('button', 'quick-preset-btn', p.label);
+          btn.type = 'button';
+          btn.setAttribute('data-light-ct', p.id);
+          btn.addEventListener('click', () => {
+            dispatchStep('light', 'turn_on', {
+              entity_id: item.entityId,
+              color_temp_kelvin: p.kelvin,
+              brightness: p.brightness
+            });
+          });
+          row.append(btn);
+        }
+        ctCard.append(row);
+        ctrlWrap.append(ctCard);
+      }
+    }
+
+    // 2. Standard `climate.*` 3x2 Capability-Derived One-Tap Presets + Optional Group Sync
+    if (item.kind === 'climate' && !item.isOffline) {
+      const presets = deriveClimateQuickPresets(item.stateObj, item.entityId);
+      const onlineClimates = latestItems.filter((it) => it.kind === 'climate' && !it.isOffline);
+
+      if (presets.length > 0) {
+        const acCard = el('div', 'drawer-info-card');
+        acCard.setAttribute('data-testid', 'climate-quick-section');
+
+        const headRow = el('div', 'sidebar-sec-head');
+        headRow.append(el('span', 'drawer-meta-label', '一键舒适快捷组（240ms 顺序下发）'));
+
+        if (onlineClimates.length >= 2) {
+          const syncToggle = el(
+            'button',
+            `mode-btn${curStateRef.syncClimateGroup ? ' active' : ''}`,
+            curStateRef.syncClimateGroup
+              ? `✓ 同步同组 (${onlineClimates.length}台)`
+              : '同步同组空调'
+          );
+          syncToggle.type = 'button';
+          syncToggle.setAttribute('data-testid', 'climate-sync-group-toggle');
+          syncToggle.setAttribute('aria-pressed', String(Boolean(curStateRef.syncClimateGroup)));
+          syncToggle.addEventListener('click', () => {
+            curStateRef.syncClimateGroup = !curStateRef.syncClimateGroup;
+            renderCurrentContent();
+          });
+          headRow.append(syncToggle);
+        }
+        acCard.append(headRow);
+
+        const grid = el('div', 'quick-presets-grid grid-3x2');
+        grid.setAttribute('data-testid', 'climate-quick-grid');
+
+        for (const preset of presets) {
+          const btn = el('button', 'quick-preset-btn');
+          btn.type = 'button';
+          btn.setAttribute('data-climate-preset', preset.id);
+          btn.append(
+            el('span', 'quick-preset-title', preset.label),
+            el('span', 'quick-preset-sub', preset.sub)
+          );
+          btn.addEventListener('click', async () => {
+            let stepsToRun = preset.steps;
+            let targetCount = 1;
+
+            if (curStateRef.syncClimateGroup && onlineClimates.length >= 2) {
+              stepsToRun = [];
+              targetCount = 0;
+              for (const peer of onlineClimates) {
+                const peerPreset = deriveClimateQuickPresets(peer.stateObj, peer.entityId).find(
+                  (p) => p.id === preset.id
+                );
+                if (peerPreset) {
+                  stepsToRun.push(...peerPreset.steps);
+                  targetCount++;
+                }
+              }
+            }
+
+            curStateRef.quickFeedback = `正在下发「${preset.label}」…`;
+            renderCurrentContent();
+            await executeSequentialSteps(stepsToRun, {
+              callService: dispatchStep,
+              delayMs: QUICK_STEP_DELAY_MS,
+              sleepFn
+            });
+            if (openState === curStateRef) {
+              curStateRef.quickFeedback =
+                targetCount > 1
+                  ? `已同步 ${targetCount} 台空调执行「${preset.label}」`
+                  : `已执行「${preset.label}」`;
+              renderCurrentContent();
+            }
+          });
+          grid.append(btn);
+        }
+        acCard.append(grid);
+        ctrlWrap.append(acCard);
+      }
+    }
+
+    // 3. Standard `cover.*` Position Presets (25% / 50% / 75%) + Multi-Curtain Whole-Home Open/Close
+    if (item.kind === 'cover' && !item.isOffline) {
+      const caps = deriveCoverCapabilities(item.stateObj, null, getNowMs?.() ?? Date.now());
+      const onlineCovers = latestItems.filter((it) => it.kind === 'cover' && !it.isOffline);
+
+      if (caps.positionPresets.length > 0 || onlineCovers.length >= 2) {
+        const covCard = el('div', 'drawer-info-card');
+        if (caps.positionPresets.length > 0) {
+          covCard.append(el('div', 'drawer-meta-label', '常用开度快捷定位'));
+          const posRow = el('div', 'scenes-row');
+          posRow.setAttribute('data-testid', 'cover-pos-presets');
+          for (const pct of caps.positionPresets) {
+            const pb = el('button', 'mode-btn', `${pct}%`);
+            pb.type = 'button';
+            pb.setAttribute('data-cover-preset', String(pct));
+            pb.addEventListener('click', () => {
+              if (onCoverAction) {
+                onCoverAction(item.entityId, 'set_cover_position', { position: pct });
+              } else {
+                dispatchStep('cover', 'set_cover_position', {
+                  entity_id: item.entityId,
+                  position: pct
+                });
+              }
+            });
+            posRow.append(pb);
+          }
+          covCard.append(posRow);
+        }
+
+        if (onlineCovers.length >= 2) {
+          covCard.append(el('div', 'drawer-meta-label', `全屋窗帘联动（共 ${onlineCovers.length} 幅）`));
+          const allRow = el('div', 'scenes-row');
+          allRow.setAttribute('data-testid', 'cover-all-actions');
+
+          const allOpenBtn = el('button', 'mode-btn', '全屋开帘');
+          allOpenBtn.type = 'button';
+          allOpenBtn.setAttribute('data-testid', 'cover-all-open');
+          allOpenBtn.addEventListener('click', async () => {
+            const steps = onlineCovers.map((c) => ({
+              domain: 'cover',
+              service: 'open_cover',
+              entityId: c.entityId,
+              data: {}
+            }));
+            await executeSequentialSteps(steps, {
+              callService: (dom, svc, data) =>
+                onCoverAction
+                  ? onCoverAction(data.entity_id, svc, {})
+                  : dispatchStep(dom, svc, data),
+              delayMs: 220,
+              sleepFn
+            });
+          });
+
+          const allCloseBtn = el('button', 'mode-btn', '全屋关帘');
+          allCloseBtn.type = 'button';
+          allCloseBtn.setAttribute('data-testid', 'cover-all-close');
+          allCloseBtn.addEventListener('click', async () => {
+            const steps = onlineCovers.map((c) => ({
+              domain: 'cover',
+              service: 'close_cover',
+              entityId: c.entityId,
+              data: {}
+            }));
+            await executeSequentialSteps(steps, {
+              callService: (dom, svc, data) =>
+                onCoverAction
+                  ? onCoverAction(data.entity_id, svc, {})
+                  : dispatchStep(dom, svc, data),
+              delayMs: 220,
+              sleepFn
+            });
+          });
+
+          allRow.append(allOpenBtn, allCloseBtn);
+          covCard.append(allRow);
+        }
+
+        ctrlWrap.append(covCard);
+      }
+    }
+
+    // 4. Universal `quick_actions` YAML Configurable Multi-Step Buttons
+    const quickActions = Array.isArray(item.quickActions)
+      ? item.quickActions
+      : normalizeQuickActions(item.quick_actions, item.activeEntityId || item.entityId);
+
+    if (quickActions.length > 0 && !item.isOffline) {
+      const qaCard = el('div', 'drawer-info-card');
+      qaCard.setAttribute('data-testid', 'device-quick-actions');
+      qaCard.append(el('div', 'drawer-meta-label', '自定义组合快捷指令'));
+
+      const qaGrid = el('div', 'quick-presets-grid grid-2col');
+      for (const qa of quickActions) {
+        const btn = el('button', 'quick-preset-btn', qa.label);
+        btn.type = 'button';
+        btn.setAttribute('data-quick-action', qa.id);
+        btn.addEventListener('click', async () => {
+          if (qa.confirm) {
+            curStateRef.pendingConfirmActionId = qa.id;
+            renderCurrentContent();
+            return;
+          }
+          curStateRef.pendingConfirmActionId = null;
+          curStateRef.quickFeedback = `正在执行「${qa.label}」…`;
+          renderCurrentContent();
+          await executeSequentialSteps(qa.steps, {
+            callService: dispatchStep,
+            delayMs: qa.delayMs ?? QUICK_STEP_DELAY_MS,
+            sleepFn
+          });
+          if (openState === curStateRef) {
+            curStateRef.quickFeedback = `已完成「${qa.label}」`;
+            renderCurrentContent();
+          }
+        });
+        qaGrid.append(btn);
+      }
+      qaCard.append(qaGrid);
+
+      if (curStateRef.pendingConfirmActionId) {
+        const pendingQa = quickActions.find((q) => q.id === curStateRef.pendingConfirmActionId);
+        if (pendingQa) {
+          const confirmBox = el('div', 'quick-confirm-bar');
+          confirmBox.setAttribute('data-testid', 'quick-action-confirm-bar');
+          confirmBox.append(el('span', 'quick-confirm-txt', pendingQa.confirmText));
+
+          const actionsRow = el('div', 'scene-confirm-actions');
+          const cancelBtn = el('button', 'drawer-secondary-btn', '取消');
+          cancelBtn.type = 'button';
+          cancelBtn.setAttribute('data-testid', 'quick-action-cancel-btn');
+          cancelBtn.addEventListener('click', () => {
+            curStateRef.pendingConfirmActionId = null;
+            renderCurrentContent();
+          });
+
+          const confirmBtn = el('button', 'drawer-primary-btn', '确认执行');
+          confirmBtn.type = 'button';
+          confirmBtn.setAttribute('data-testid', 'quick-action-confirm-btn');
+          confirmBtn.addEventListener('click', async () => {
+            curStateRef.pendingConfirmActionId = null;
+            curStateRef.quickFeedback = `正在执行「${pendingQa.label}」…`;
+            renderCurrentContent();
+            await executeSequentialSteps(pendingQa.steps, {
+              callService: dispatchStep,
+              delayMs: pendingQa.delayMs ?? QUICK_STEP_DELAY_MS,
+              sleepFn
+            });
+            if (openState === curStateRef) {
+              curStateRef.quickFeedback = `已完成「${pendingQa.label}」`;
+              renderCurrentContent();
+            }
+          });
+
+          actionsRow.append(cancelBtn, confirmBtn);
+          confirmBox.append(actionsRow);
+          qaCard.append(confirmBox);
+        }
+      }
+
+      ctrlWrap.append(qaCard);
+    }
+
+    if (curStateRef.quickFeedback) {
+      const fb = el('div', 'scene-result-banner', curStateRef.quickFeedback);
+      fb.setAttribute('data-testid', 'drawer-quick-feedback');
+      ctrlWrap.append(fb);
+    }
   }
 
   function renderCurrentContent() {
@@ -832,26 +1172,20 @@ export function createDeviceDrawerController({
       const statCard = el('div', 'drawer-info-card');
       if (openState.previewSummary.mappedSceneId) {
         statCard.append(
-          el(
-            'div',
-            'drawer-kv-row',
-            `关联 HA 自定义场景：${openState.previewSummary.mappedSceneId}`
-          )
+          el('div', 'drawer-kv-row', `关联 HA 自定义场景：${openState.previewSummary.mappedSceneId}`)
         );
       } else {
-        const targetLine = el(
-          'div',
-          'drawer-kv-row',
-          `预计联动在线设备：${openState.previewSummary.onlineCount} 台`
+        statCard.append(
+          el('div', 'drawer-kv-row', `预计联动在线设备：${openState.previewSummary.onlineCount} 台`)
         );
-        statCard.append(targetLine);
         if (openState.previewSummary.offlineSkipped > 0) {
-          const skipLine = el(
-            'div',
-            'drawer-kv-row warn',
-            `自动跳过离线设备：${openState.previewSummary.offlineSkipped} 台`
+          statCard.append(
+            el(
+              'div',
+              'drawer-kv-row warn',
+              `自动跳过离线设备：${openState.previewSummary.offlineSkipped} 台`
+            )
           );
-          statCard.append(skipLine);
         }
       }
       box.append(statCard);
@@ -863,16 +1197,25 @@ export function createDeviceDrawerController({
       }
 
       const btnRow = el('div', 'scene-confirm-actions');
-      const cancelBtn = el('button', 'drawer-secondary-btn', openState.resultText ? '完成关闭' : '取消');
+      const cancelBtn = el(
+        'button',
+        'drawer-secondary-btn',
+        openState.resultText ? '完成关闭' : '取消'
+      );
       cancelBtn.type = 'button';
       cancelBtn.addEventListener('click', () => close());
 
       if (!openState.resultText) {
-        const confirmBtn = el('button', 'drawer-primary-btn', `确认执行「${openState.sceneDef.label}」`);
+        const confirmBtn = el(
+          'button',
+          'drawer-primary-btn',
+          `确认执行「${openState.sceneDef.label}」`
+        );
         confirmBtn.type = 'button';
         confirmBtn.setAttribute('data-testid', 'scene-confirm-exec-btn');
         confirmBtn.addEventListener('click', () => {
-          const summaryMsg = onConfirmScene?.(openState.sceneDef.id) || `已执行「${openState.sceneDef.label}」`;
+          const summaryMsg =
+            onConfirmScene?.(openState.sceneDef.id) || `已执行「${openState.sceneDef.label}」`;
           openState.resultText = summaryMsg;
           renderCurrentContent();
         });
@@ -920,6 +1263,7 @@ export function createDeviceDrawerController({
       const ctrlWrap = el('div', 'drawer-section-stack');
       ctrlWrap.setAttribute('data-testid', 'drawer-panel-control');
       ctrlWrap.append(renderDeviceControlBody(item));
+      appendEnhancedControls(ctrlWrap, item);
       bodyEl.replaceChildren(ctrlWrap);
     } else if (openState.subTab === 'history') {
       const realHa = isRealHaHistoryMode(getHass?.());
@@ -933,7 +1277,11 @@ export function createDeviceDrawerController({
 
       const rangeRow = el('div', 'history-range-pills');
       for (const h of [6, 24, 72]) {
-        const rb = el('button', `mode-btn${openState.historyHours === h ? ' active' : ''}`, `${h}小时`);
+        const rb = el(
+          'button',
+          `mode-btn${openState.historyHours === h ? ' active' : ''}`,
+          `${h}小时`
+        );
         rb.type = 'button';
         rb.setAttribute('data-history-hours', String(h));
         rb.addEventListener('click', () => {
@@ -953,7 +1301,9 @@ export function createDeviceDrawerController({
           loadingCard.setAttribute('data-testid', 'drawer-history-loading');
           histWrap.append(loadingCard);
         } else if (openState.historyStatus === 'ready' && openState.liveHistorySeries) {
-          histWrap.append(renderHistoryCard(openState.liveHistorySeries, openState.historyHours, false));
+          histWrap.append(
+            renderHistoryCard(openState.liveHistorySeries, openState.historyHours, false)
+          );
         } else {
           const emptyCard = el(
             'div',
@@ -974,7 +1324,6 @@ export function createDeviceDrawerController({
 
       bodyEl.replaceChildren(histWrap);
     } else {
-      // `设置` sub-tab: localStorage favorite toggle + entity ID copy + capability inspection
       const setWrap = el('div', 'drawer-section-stack');
       setWrap.setAttribute('data-testid', 'drawer-panel-settings');
 
@@ -985,7 +1334,11 @@ export function createDeviceDrawerController({
         el('span', 'tile-sub', '仅保存在当前浏览器本机，立即同步到 3D 首页常用栏与设备收藏夹')
       );
       const favActive = Boolean(isFavorite?.(item.entityId));
-      const favBtn = el('button', `toggle-btn${favActive ? ' fav-on' : ''}`, favActive ? '★ 已收藏' : '☆ 收藏');
+      const favBtn = el(
+        'button',
+        `toggle-btn${favActive ? ' fav-on' : ''}`,
+        favActive ? '★ 已收藏' : '☆ 收藏'
+      );
       favBtn.type = 'button';
       favBtn.setAttribute('data-testid', 'drawer-favorite-toggle');
       favBtn.setAttribute('aria-pressed', String(favActive));
@@ -1026,7 +1379,10 @@ export function createDeviceDrawerController({
       const capItems = [
         ['所属空间', item.roomName],
         ['设备类型', item.kind],
-        ['当前通讯状态', item.isOffline ? '离线 (unavailable)' : item.usingFallback ? '物理墙控兜底在线' : '正常在线']
+        [
+          '当前通讯状态',
+          item.isOffline ? '当前离线' : item.usingFallback ? '物理墙控在线' : '正常在线'
+        ]
       ];
       if (Array.isArray(attrs.supported_color_modes) && attrs.supported_color_modes.length) {
         capItems.push(['调光色彩模式', attrs.supported_color_modes.join(', ')]);

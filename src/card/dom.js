@@ -25,16 +25,41 @@ export function svgEl(tag, attrs = {}) {
 }
 
 export function parseDeviceBinding(raw) {
-  if (!raw) return { entity: null, fallback: null, name: null };
-  if (typeof raw === 'string') return { entity: raw, fallback: null, name: null };
-  if (typeof raw === 'object') {
+  if (!raw) {
     return {
-      entity: typeof raw.entity === 'string' ? raw.entity : null,
-      fallback: typeof raw.fallback === 'string' ? raw.fallback : null,
-      name: typeof raw.name === 'string' ? raw.name : null
+      entity: null,
+      fallback: null,
+      name: null,
+      excludeAllOff: false,
+      quickActions: []
     };
   }
-  return { entity: null, fallback: null, name: null };
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return {
+      entity: trimmed || null,
+      fallback: null,
+      name: null,
+      excludeAllOff: false,
+      quickActions: []
+    };
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return {
+      entity: typeof raw.entity === 'string' && raw.entity.trim() ? raw.entity.trim() : null,
+      fallback: typeof raw.fallback === 'string' && raw.fallback.trim() ? raw.fallback.trim() : null,
+      name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : null,
+      excludeAllOff: Boolean(raw.exclude_all_off),
+      quickActions: Array.isArray(raw.quick_actions) ? raw.quick_actions : []
+    };
+  }
+  return {
+    entity: null,
+    fallback: null,
+    name: null,
+    excludeAllOff: false,
+    quickActions: []
+  };
 }
 
 export const FAVORITES_STORAGE_NAME = 'ha3d:favorites';
