@@ -5,11 +5,157 @@
  *   2) Real HA vs Demo Mock strict honesty boundary:
  *      - In Real HA (`!hass?.__isDemoMock`): NEVER fabricates missing monthly kWh (`today * 24.5`) — shows `—`
  *        with `未配置月电量传感器`; NEVER fabricates 14 fake daily bars — uses explicit `daily_history` or
- *        HA `recorder/statistics_during_period` WS stats, otherwise shows an honest Recorder empty prompt.
+ *        HA `recorder/statistics_during_period` WS stats + IndexedDB sealed `energy_days` cache.
  *      - In Demo Mock (`hass?.__isDemoMock === true`): displays deterministic 14-day showcase bars with an
  *        explicit `演示示例数据` badge in the top-right header.
+ *   3) Sealed historical natural-day cache (`energy_days`):
+ *      - Strictly persists ONLY when `nowMs >= dayEndMs + 5 * 60 * 1000` (after 00:05 of the next day!).
+ *      - Incremental window stitching deduplicates 10-minute overlap windows losslessly (`mergeIncrementalWindow`).
+ *   4) Peak-Valley efficiency bar renders ONLY when user explicitly configures `tariff.peak_hours` — ZERO built-in regional tariffs!
  */
 import { el, svgEl, parseDeviceBinding } from './dom.js';
+import { IDB_STORES, getSharedIdbCache } from './runtime-bridge.js';
+
+export const SEAL_WATERMARK_DELAY_MS = 5 * 60 * 1000;
+export const INCREMENTAL_OVERLAP_MS = 10 * 60 * 1000;
+
+/**
+ * Pure watermark predicate: a natural day ending at `dayEndMs` (local midnight 24:00 / next-day 00:00)
+ * is eligible to be sealed into IndexedDB `energy_days` ONLY at or after `dayEndMs + 5 minutes` (`00:05`).
+ */
+export function shouldSealDay(dayEndMs, nowMs = Date.now()) {
+  if (!Number.isFinite(dayEndMs) || !Number.isFinite(nowMs)) return false;
+  return nowMs >= dayEndMs + SEAL_WATERMARK_DELAY_MS;
+}
+
+function extractRowTsMs(row) {
+  if (!row || typeof row !== 'object') return NaN;
+  const raw =
+    row.tMs ??
+    row.ts ??
+    row.timestamp ??
+    row.startMs ??
+    row.start ??
+    row.last_changed ??
+    row.last_updated ??
+    row.date;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    return Date.parse(raw.trim());
+  }
+  return NaN;
+}
+
+function buildRowIdentityKey(row, ts) {
+  const scope = row.statistic_id || row.entity_id || row.dayKey || '';
+  return `${ts}:${scope}`;
+}
+
+/**
+ * Losslessly stitch incremental window `incRows` (queried with e.g. a 10-minute overlap from `cutMs`)
+ * onto `baseRows` without duplicating overlapping records or corrupting pre-`cutMs` sealed history.
+ */
+export function mergeIncrementalWindow(baseRows = [], incRows = [], cutMs = undefined) {
+  const safeBase = Array.isArray(baseRows) ? baseRows : [];
+  const safeInc = Array.isArray(incRows) ? incRows : [];
+  const hasCut = Number.isFinite(cutMs);
+
+  const mergedByKey = new Map();
+  let hasBaseBeforeCut = false;
+
+  for (const row of safeBase) {
+    const ts = extractRowTsMs(row);
+    if (!Number.isFinite(ts)) continue;
+    if (hasCut && ts < cutMs) {
+      hasBaseBeforeCut = true;
+    }
+    mergedByKey.set(buildRowIdentityKey(row, ts), { ts, row });
+  }
+
+  for (const row of safeInc) {
+    const ts = extractRowTsMs(row);
+    if (!Number.isFinite(ts)) continue;
+    // Protect pre-cutMs sealed rows from synthetic boundary echoes when base already covers < cutMs
+    if (hasCut && hasBaseBeforeCut && ts < cutMs) {
+      continue;
+    }
+    // In the overlap/incremental window (>= cutMs), fresher incremental bucket wins on timestamp match
+    mergedByKey.set(buildRowIdentityKey(row, ts), { ts, row });
+  }
+
+  return [...mergedByKey.values()]
+    .sort((a, b) => a.ts - b.ts)
+    .map((entry) => entry.row);
+}
+
+function formatLocalDayKey(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function buildEnergyDayCacheKey(statId, dayKey) {
+  return `energy_day_v2_${statId}_${dayKey}`;
+}
+
+/**
+ * Persist sealed historical natural days (`nowMs >= dayEndMs + 5 min`) into IndexedDB `energy_days`.
+ */
+export async function persistSealedEnergyDays({
+  statId,
+  wsRows = [],
+  defaultPeakRatio = 13 / 24,
+  nowMs = Date.now(),
+  idbCache = null
+} = {}) {
+  if (!statId || !Array.isArray(wsRows) || wsRows.length === 0) return [];
+  const cache = getSharedIdbCache(idbCache);
+  const sealedKeys = [];
+
+  for (let i = 0; i < wsRows.length; i++) {
+    const r = wsRows[i];
+    const ts = extractRowTsMs(r);
+    if (!Number.isFinite(ts)) continue;
+
+    let kwh = NaN;
+    if (Number.isFinite(r.change)) {
+      kwh = Math.max(0, r.change);
+    } else if (i > 0 && Number.isFinite(r.sum) && Number.isFinite(wsRows[i - 1]?.sum)) {
+      kwh = Math.max(0, r.sum - wsRows[i - 1].sum);
+    } else if (Number.isFinite(r.state) && r.state >= 0) {
+      kwh = r.state;
+    }
+    if (!Number.isFinite(kwh)) continue;
+
+    const d = new Date(ts);
+    const dayKey = formatLocalDayKey(d);
+    const dayEndMs = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+
+    if (shouldSealDay(dayEndMs, nowMs)) {
+      const cacheKey = buildEnergyDayCacheKey(statId, dayKey);
+      const record = {
+        dayKey,
+        dayEndMs,
+        start: ts,
+        change: Number(kwh.toFixed(2)),
+        kwh: Number(kwh.toFixed(2)),
+        peakRatio: defaultPeakRatio,
+        sealed: true
+      };
+      try {
+        await cache.set(IDB_STORES.ENERGY_DAYS, cacheKey, record);
+        sealedKeys.push(dayKey);
+      } catch {
+        // Ignore storage restriction
+      }
+    }
+  }
+
+  return sealedKeys;
+}
 
 /**
  * Determine if `bindings.energy` is genuinely configured with at least one valid power/kWh entity.
@@ -39,10 +185,18 @@ function readNumericEntity(rawSpec, states) {
   return Number.isFinite(val) ? { value: val, attributes: st.attributes || {}, entityId } : null;
 }
 
+function hasConfiguredPeakHours(tariff) {
+  return Boolean(
+    tariff &&
+      typeof tariff === 'object' &&
+      typeof tariff.peak_hours === 'string' &&
+      tariff.peak_hours.trim().length > 0
+  );
+}
+
 /**
  * Parse `peak_hours` range strings like `"08:00-21:00"` (including overnight `"22:00-06:00"`
- * or overlapping intervals `"08:00-14:00, 12:00-21:00"`) using a 1440-minute bitmap so overlapping
- * ranges are never double-counted.
+ * or overlapping intervals `"08:00-14:00, 12:00-21:00"`) using a 1440-minute bitmap.
  */
 export function parsePeakHoursRatio(peakHoursStr, fallbackRatio = 13 / 24) {
   const safeFallback = Math.max(0, Math.min(1, fallbackRatio));
@@ -87,9 +241,7 @@ export function parsePeakHoursRatio(peakHoursStr, fallbackRatio = 13 / 24) {
 }
 
 /**
- * Strictly validate and normalize external `daily_history` attribute items (accepting numbers,
- * numeric strings, or `{ day/label/date, kwh/value/consumption, peakRatio }` objects) while
- * safely filtering out malformed items without throwing `TypeError`.
+ * Strictly validate and normalize external `daily_history` attribute items.
  */
 export function normalizeDailyHistory(rawList, defaultPeakRatio = 13 / 24, nowMs = Date.now()) {
   if (!Array.isArray(rawList)) return null;
@@ -144,9 +296,14 @@ export function normalizeDailyHistory(rawList, defaultPeakRatio = 13 / 24, nowMs
 }
 
 /**
- * Parse Home Assistant `recorder/statistics_during_period` daily bucket response into normalized `{ label, kwh, peakRatio }` items.
+ * Parse Home Assistant `recorder/statistics_during_period` daily bucket response.
  */
-export function parseRecorderDailyStatistics(wsPayload, statisticId, defaultPeakRatio = 13 / 24, nowMs = Date.now()) {
+export function parseRecorderDailyStatistics(
+  wsPayload,
+  statisticId,
+  defaultPeakRatio = 13 / 24,
+  nowMs = Date.now()
+) {
   const rows = wsPayload && typeof wsPayload === 'object' ? wsPayload[statisticId] : null;
   if (!Array.isArray(rows) || rows.length === 0) return null;
 
@@ -195,6 +352,7 @@ export function estimateCost(kwh, tariff = {}, peakRatio = undefined) {
   const safeTariff = tariff && typeof tariff === 'object' ? tariff : {};
   const currency =
     typeof safeTariff.currency === 'string' && safeTariff.currency ? safeTariff.currency : '¥';
+  const explicitPeakHours = hasConfiguredPeakHours(safeTariff);
   const mode = safeTariff.mode === 'tou' ? 'tou' : 'flat';
 
   if (mode === 'tou') {
@@ -212,7 +370,9 @@ export function estimateCost(kwh, tariff = {}, peakRatio = undefined) {
       currency,
       cost: blended,
       peakRatio: ratio,
-      rateLabel: `峰谷单价 峰${currency}${peakRate.toFixed(2)} / 谷${currency}${valleyRate.toFixed(2)} (${safeTariff.peak_hours || '08:00-21:00'})`
+      rateLabel: explicitPeakHours
+        ? `峰谷单价 峰${currency}${peakRate.toFixed(2)} / 谷${currency}${valleyRate.toFixed(2)} (${safeTariff.peak_hours.trim()})`
+        : `峰谷单价 峰${currency}${peakRate.toFixed(2)} / 谷${currency}${valleyRate.toFixed(2)}`
     };
   }
   const flatRate = Number.isFinite(safeTariff.flat_rate)
@@ -271,8 +431,87 @@ function buildDemo14DaySeries(todayKwh, monthKwh, defaultPeakRatio = 13 / 24, no
   return days;
 }
 
-// Per-container Recorder WS statistics cache so real HA fetches at most once per 5-min bucket
+// Per-container Recorder WS statistics cache with incremental window stitching + sealed IndexedDB persistence
 const recorderCacheByContainer = new WeakMap();
+
+async function readSealedDaysFromIdb(statId, nowMs, cache) {
+  const sealedRows = [];
+  for (let daysAgo = 14; daysAgo >= 1; daysAgo--) {
+    const d = new Date(nowMs - daysAgo * 86400000);
+    const dayKey = formatLocalDayKey(d);
+    const dayEndMs = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+    if (!shouldSealDay(dayEndMs, nowMs)) continue;
+    try {
+      const hit = await cache.get(IDB_STORES.ENERGY_DAYS, buildEnergyDayCacheKey(statId, dayKey));
+      if (hit && Number.isFinite(hit.kwh)) {
+        sealedRows.push({
+          start:
+            hit.start ??
+            new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime(),
+          change: hit.kwh,
+          dayKey
+        });
+      }
+    } catch {
+      // Ignore read errors
+    }
+  }
+  return sealedRows;
+}
+
+function startRecorderFetchWithSealedCache({
+  hass,
+  statId,
+  cacheState,
+  baseTodayPeakRatio,
+  nowMs,
+  idbCache
+}) {
+  const cache = getSharedIdbCache(idbCache);
+  const inMemRows = Array.isArray(cacheState.rawRows) ? cacheState.rawRows : [];
+
+  let queryStartMs = nowMs - 14 * 86400000;
+  let cutMs = undefined;
+  if (inMemRows.length >= 12 && Number.isFinite(cacheState.lastEndMs)) {
+    cutMs = cacheState.lastEndMs - INCREMENTAL_OVERLAP_MS;
+    queryStartMs = Math.max(queryStartMs, cutMs - 86400000);
+  }
+
+  // Invoke `hass.callWS` synchronously on entry while loading sealed IndexedDB days in parallel
+  const wsPromise = Promise.resolve(
+    hass.callWS({
+      type: 'recorder/statistics_during_period',
+      start_time: new Date(queryStartMs).toISOString(),
+      end_time: new Date(nowMs).toISOString(),
+      statistic_ids: [statId],
+      period: 'day',
+      types: ['change', 'state', 'sum']
+    })
+  );
+
+  const sealedPromise =
+    inMemRows.length > 0 ? Promise.resolve(inMemRows) : readSealedDaysFromIdb(statId, nowMs, cache);
+
+  return Promise.all([wsPromise, sealedPromise]).then(([wsRes, prevRows]) => {
+    const incRows = Array.isArray(wsRes?.[statId]) ? wsRes[statId] : [];
+    const stitchedRows =
+      prevRows.length > 0 ? mergeIncrementalWindow(prevRows, incRows, cutMs) : incRows;
+
+    cacheState.rawRows = stitchedRows;
+    cacheState.lastEndMs = nowMs;
+
+    // Persist newly sealed historical days asynchronously without blocking UI render
+    void persistSealedEnergyDays({
+      statId,
+      wsRows: stitchedRows,
+      defaultPeakRatio: baseTodayPeakRatio,
+      nowMs,
+      idbCache: cache
+    });
+
+    return parseRecorderDailyStatistics({ [statId]: stitchedRows }, statId, baseTodayPeakRatio, nowMs);
+  });
+}
 
 export function renderEnergyTab({
   containerEl,
@@ -281,19 +520,20 @@ export function renderEnergyTab({
   hass = null,
   selectedDayIdx = 13,
   onSelectDay,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  idbCache = null
 }) {
   if (!containerEl) return;
   try {
     const isDemoMock = Boolean(hass?.__isDemoMock);
     const energyCfg = bindings?.energy && typeof bindings.energy === 'object' ? bindings.energy : {};
     const tariff = energyCfg.tariff && typeof energyCfg.tariff === 'object' ? energyCfg.tariff : {};
+    const explicitPeakHours = hasConfiguredPeakHours(tariff);
 
     const totalPowerInfo = readNumericEntity(energyCfg.total_power_w_entity, states);
     const todayKwhInfo = readNumericEntity(energyCfg.today_kwh_entity, states);
     const monthKwhInfo = readNumericEntity(energyCfg.month_kwh_entity, states);
 
-    // Collect per-device power & kWh entries
     const deviceRows = [];
     let sumDevicePower = 0;
     let sumDeviceKwh = 0;
@@ -326,7 +566,6 @@ export function renderEnergyTab({
         ? explicitTodayPeakRatio
         : parsePeakHoursRatio(tariff?.peak_hours);
 
-    // Month kWh: NEVER fabricate `today * 24.5` in Real HA mode!
     const hasRealMonthKwh = Boolean(monthKwhInfo);
     const seedMonthKwh = hasRealMonthKwh
       ? Math.max(0, monthKwhInfo.value)
@@ -334,8 +573,6 @@ export function renderEnergyTab({
         ? Math.max(0, Number((baseTodayKwh * 24.5).toFixed(1)))
         : null;
 
-    // Resolve 14-day daily trend BEFORE building top KPI cards so top '今日累计用电' and
-    // bottom-right '今日' chart summary share the exact same single source of truth (`todayCost`).
     const explicitDaily =
       normalizeDailyHistory(todayKwhInfo?.attributes?.daily_history, baseTodayPeakRatio, nowMs) ||
       normalizeDailyHistory(monthKwhInfo?.attributes?.daily_history, baseTodayPeakRatio, nowMs);
@@ -350,7 +587,7 @@ export function renderEnergyTab({
       const bucketKey = `${statId}:${Math.floor(nowMs / 300000)}`;
       let cacheState = recorderCacheByContainer.get(containerEl);
       if (!cacheState) {
-        cacheState = { key: null, status: 'idle', days: null, seq: 0 };
+        cacheState = { key: null, status: 'idle', days: null, rawRows: null, lastEndMs: null, seq: 0 };
         recorderCacheByContainer.set(containerEl, cacheState);
       }
       if (cacheState.key === bucketKey) {
@@ -363,21 +600,19 @@ export function renderEnergyTab({
         cacheState.days = null;
         recorderLoading = true;
 
-        Promise.resolve(
-          hass.callWS({
-            type: 'recorder/statistics_during_period',
-            start_time: new Date(nowMs - 14 * 86400000).toISOString(),
-            end_time: new Date(nowMs).toISOString(),
-            statistic_ids: [statId],
-            period: 'day',
-            types: ['change', 'state', 'sum']
-          })
-        )
-          .then((wsRes) => {
+        startRecorderFetchWithSealedCache({
+          hass,
+          statId,
+          cacheState,
+          baseTodayPeakRatio,
+          nowMs,
+          idbCache
+        })
+          .then((parsed) => {
             if (cacheState.seq !== reqSeq) return;
-            const parsed = parseRecorderDailyStatistics(wsRes, statId, baseTodayPeakRatio, nowMs);
             cacheState.status = parsed ? 'ready' : 'empty';
             cacheState.days = parsed;
+            if (typeof document === 'undefined' || !document) return;
             renderEnergyTab({
               containerEl,
               bindings,
@@ -385,13 +620,15 @@ export function renderEnergyTab({
               hass,
               selectedDayIdx,
               onSelectDay,
-              nowMs
+              nowMs,
+              idbCache
             });
           })
           .catch(() => {
             if (cacheState.seq !== reqSeq) return;
             cacheState.status = 'empty';
             cacheState.days = null;
+            if (typeof document === 'undefined' || !document) return;
             renderEnergyTab({
               containerEl,
               bindings,
@@ -399,7 +636,8 @@ export function renderEnergyTab({
               hass,
               selectedDayIdx,
               onSelectDay,
-              nowMs
+              nowMs,
+              idbCache
             });
           });
       }
@@ -494,7 +732,31 @@ export function renderEnergyTab({
     kpiGrid.append(powerCard, todayCard, monthCard);
     wrap.append(kpiGrid);
 
-    // 2. 14-Day Daily Bar Trend SVG (Real explicit daily_history / Recorder WS vs Demo Mock vs Honest Empty State)
+    // 1.5 Optional Peak-Valley Efficiency Bar — rendered ONLY when `tariff.peak_hours` is explicitly configured!
+    if (explicitPeakHours) {
+      const peakPct = Math.round(todayPeakRatio * 100);
+      const valleyPct = Math.max(0, 100 - peakPct);
+      const touSection = el('section', 'energy-section-card energy-tou-card');
+      touSection.setAttribute('data-testid', 'energy-tou-efficiency-bar');
+
+      const touHead = el('div', 'energy-section-head');
+      touHead.append(
+        el('h3', 'energy-section-title', `峰谷用电占比（峰段 ${tariff.peak_hours.trim()}）`),
+        el('span', 'energy-day-readout', `峰 ${peakPct}% · 谷 ${valleyPct}%`)
+      );
+
+      const touTrack = el('div', 'tou-split-track');
+      const peakSeg = el('div', 'tou-seg-peak');
+      peakSeg.style.width = `${peakPct}%`;
+      const valleySeg = el('div', 'tou-seg-valley');
+      valleySeg.style.width = `${valleyPct}%`;
+      touTrack.append(peakSeg, valleySeg);
+
+      touSection.append(touHead, touTrack);
+      wrap.append(touSection);
+    }
+
+    // 2. 14-Day Daily Bar Trend SVG
     const chartSection = el('section', 'energy-section-card');
     const chartHeader = el('div', 'energy-section-head');
     chartHeader.append(el('h3', 'energy-section-title', '近 14 天每日用电趋势'));
@@ -519,7 +781,7 @@ export function renderEnergyTab({
         'span',
         'energy-day-readout',
         `${activeDay.label}：${activeDay.kwh.toFixed(1)} kWh · 约 ${activeDayCost.currency}${activeDayCost.cost.toFixed(2)}` +
-          (tariff.mode === 'tou'
+          (tariff.mode === 'tou' && explicitPeakHours
             ? `（峰 ${Math.round(activeDay.peakRatio * 100)}% / 谷 ${Math.round((1 - activeDay.peakRatio) * 100)}%）`
             : '')
       );

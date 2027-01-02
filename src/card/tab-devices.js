@@ -232,7 +232,7 @@ export function renderDevicesTab({
           } else if (item.usingFallback) {
             quickAct.textContent = running ? '供电中' : '已断电';
           } else if (item.kind === 'cover') {
-            quickAct.textContent = running ? '合上' : '拉开';
+            quickAct.textContent = running ? '关帘' : '开帘';
           } else {
             quickAct.textContent = running ? '已开启' : '已关闭';
           }
