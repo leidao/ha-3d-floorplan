@@ -572,6 +572,9 @@ const FALLBACK_PAIR_BY_PRESET = {
 };
 
 const cardEl = document.getElementById('demo-card');
+const showcaseShellEl = document.getElementById('showcase-shell');
+const studioShellEl = document.getElementById('studio-shell');
+const openStudioBtn = document.querySelector('[data-testid="open-studio-btn"]');
 const sliderEl = document.querySelector('[data-testid="solar-slider"]');
 const timeLabelEl = document.querySelector('[data-testid="solar-time-label"]');
 const presetBtns = [...document.querySelectorAll('[data-preset]')];
@@ -788,6 +791,7 @@ function setTheme(themeId) {
 }
 
 function activatePreset(key) {
+  showcaseBooted = true;
   for (const t of activeCoverTimers.values()) clearInterval(t);
   activeCoverTimers.clear();
   const builder = PRESETS[key] || PRESETS.sunny3br;
@@ -878,12 +882,108 @@ sliderEl.addEventListener('input', () => {
   setMinutesOfDay(Number(sliderEl.value));
 });
 
+let showcaseBooted = false;
+let currentAppMode = 'showcase';
+let studioController = null;
+let studioLoadPromise = null;
+
+function ensureShowcaseBooted() {
+  if (!showcaseBooted) {
+    activatePreset(currentPresetKey);
+  }
+}
+
+function readModeFromLocation() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('mode') === 'studio' ? 'studio' : 'showcase';
+  } catch {
+    return 'showcase';
+  }
+}
+
+function syncUrlMode(mode, replace = false) {
+  try {
+    const url = new URL(window.location.href);
+    if (mode === 'studio') {
+      url.searchParams.set('mode', 'studio');
+    } else {
+      url.searchParams.delete('mode');
+    }
+    const nextHref = `${url.pathname}${url.search}${url.hash}`;
+    const curHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextHref !== curHref) {
+      if (replace) {
+        window.history.replaceState({ mode }, '', nextHref);
+      } else {
+        window.history.pushState({ mode }, '', nextHref);
+      }
+    }
+  } catch {
+    // Ignore history API restrictions on file:// URLs
+  }
+}
+
+async function switchAppMode(nextMode, { updateHistory = true, replaceHistory = false } = {}) {
+  const targetMode = nextMode === 'studio' ? 'studio' : 'showcase';
+  currentAppMode = targetMode;
+
+  if (updateHistory) {
+    syncUrlMode(targetMode, replaceHistory);
+  }
+
+  if (targetMode === 'studio') {
+    cardEl?.getViewer?.()?.setActive?.(false);
+    if (showcaseShellEl) showcaseShellEl.hidden = true;
+    if (studioShellEl) studioShellEl.hidden = false;
+
+    if (!studioController) {
+      if (!studioLoadPromise) {
+        studioLoadPromise = import('./studio/studio-app.js').then((mod) =>
+          mod.mountStudioApp({
+            host: studioShellEl,
+            getThemeId: () => currentThemeId,
+            onBackToShowcase: () => switchAppMode('showcase')
+          })
+        );
+      }
+      studioController = await studioLoadPromise;
+    }
+    if (currentAppMode === 'studio') {
+      studioController?.setActive?.(true);
+    }
+    return;
+  }
+
+  studioController?.setActive?.(false);
+  if (studioShellEl) studioShellEl.hidden = true;
+  if (showcaseShellEl) showcaseShellEl.hidden = false;
+  ensureShowcaseBooted();
+  cardEl?.getViewer?.()?.setActive?.(true);
+}
+
+if (openStudioBtn) {
+  openStudioBtn.addEventListener('click', () => {
+    switchAppMode('studio');
+  });
+}
+
+window.addEventListener('popstate', () => {
+  switchAppMode(readModeFromLocation(), { updateHistory: false });
+});
+
 timeLabelEl.textContent = formatTime(minutesOfDay);
-activatePreset('sunny3br');
+if (readModeFromLocation() === 'studio') {
+  switchAppMode('studio', { updateHistory: false });
+} else {
+  ensureShowcaseBooted();
+}
 
 window.__ha3dDemo = {
   manifest,
   getCard: () => cardEl,
+  getMode: () => currentAppMode,
+  switchMode: (mode) => switchAppMode(mode),
   getStates: () => entityStates,
   getCurrentPreset: () => currentPresetKey,
   getTheme: () => currentThemeId,
