@@ -39,7 +39,7 @@
     "build:card": "vite build --config vite.card.config.mjs",
     "build:demo": "node scripts/build-demo.mjs",
     "build": "npm run build:card && npm run build:demo",
-    "test": "node --test tests/unit/*.test.mjs",
+    "test": "node scripts/run-unit-tests.mjs",
     "test:e2e": "playwright test",
     "check:privacy": "node skills/ha-3d-floorplan/scripts/privacy-check.mjs"
   },
