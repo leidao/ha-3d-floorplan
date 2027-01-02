@@ -250,7 +250,7 @@ export function attachFloorplanShader(material, ctx) {
     return;
   }
 
-  const samples = ctx.lowPower ? 12 : 24;
+  const samples = ctx.lowPower || ctx.mobile ? 12 : 24;
   const occWeight = (0.984 / samples).toFixed(5);
   const roomCount = Math.max(1, ctx.roomField.roomCount);
   const isWallCap = matName === 'wall_cut_cap' || ohKind === 'wall_cap';

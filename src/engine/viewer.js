@@ -1,7 +1,15 @@
 /**
- * Core Warm-Minimalist 3D Home Floorplan Viewer Engine.
- * Zero magic numbers, demand-driven rendering (0 idle rAF), 190ms lamp breathing transitions,
- * WebGL context-loss recovery, and graceful degradation for external .glb files.
+ * Core Warm-Minimalist 3D Home Floorplan Viewer Engine (v2.0).
+ *
+ * Highlights:
+ *   - Direct `modelBytes` (`ArrayBuffer` / `Uint8Array`) + `modelUrl` loading with `idb-cache` reuse
+ *   - Delayed `WebGLRenderer` creation (0 WebGL contexts allocated if aborted during fetch/parse)
+ *   - 2-Pass static mesh batching (`mergeStaticMeshes`) executed before first `renderer.render()`
+ *   - Mobile portrait auto-slimming (`<= 849px` or `mobile: true`): DPR <= 1.25, `antialias: false`,
+ *     `stencil: false`, `128x128` heightfield, `12-tap` contact shadow, capped hardware `SpotLight`s
+ *   - Optional dynamic 3D AC / fresh-air airflow ribbons (`createAirflowController`) with 0 idle rAF when off
+ *   - Synchronous 390px JPEG snapshot (`onSnap`) inside render stack WITHOUT `preserveDrawingBuffer: true`
+ *   - Safe teardown (1x1 canvas shrink, zero `forceContextLoss()`) & visibility-gated context-loss self-healing (max 2 rebuilds)
  */
 import {
   Vector3,
@@ -32,6 +40,9 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createSkyController } from './sky.js';
 import { bakeFieldDataTexture, createRoomLightingField, pointInPolyXZ } from './field-baker.js';
 import { createCurtainsController } from './curtains.js';
+import { createAirflowController } from './airflow.js';
+import { mergeStaticMeshes } from './batch-static.js';
+import { createIdbCache, isValidGlbBuffer, IDB_STORES } from './idb-cache.js';
 import {
   MAX_SHADER_FACADES,
   createWindowUniforms,
@@ -49,12 +60,60 @@ const MAX_ZOOM = 3.2;
 const FADE_DURATION_MS = 190;
 const CAMERA_TWEEN_MS = 220;
 const FACADE_TWEEN_MS = 180;
+const RESIZE_DEBOUNCE_MS = 180;
+const SNAP_DEBOUNCE_MS = 5000;
+const SNAP_TARGET_WIDTH = 390;
+const SNAP_JPEG_QUALITY = 0.74;
+const MOBILE_VIEWPORT_MAX_PX = 849;
+const MAX_MOBILE_HARDWARE_SPOTLIGHTS = 4;
+const MAX_CONTEXT_REBUILDS = 2;
+const DEFAULT_CONTEXT_REBUILD_GRACE_MS = 380;
 const SMART_CUTAWAY_LOW_Y = 0.42;
 const SMART_CUTAWAY_DOT_THRESHOLD = 0.15;
 
 const WARM_2600K = new Color(0xffbb78);
 const COOL_6500K = new Color(0xd0e3ff);
 const PURE_WHITE = new Color(0xffffff);
+
+let sharedDefaultIdbCache = null;
+function getSharedIdbCache() {
+  if (!sharedDefaultIdbCache) {
+    sharedDefaultIdbCache = createIdbCache(IDB_STORES.DB_NAME);
+  }
+  return sharedDefaultIdbCache;
+}
+
+function toArrayBuffer(input) {
+  if (!input) return null;
+  if (input instanceof ArrayBuffer) return input;
+  if (ArrayBuffer.isView(input)) {
+    if (input.byteOffset === 0 && input.byteLength === input.buffer.byteLength) {
+      return input.buffer;
+    }
+    return input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
+  }
+  return null;
+}
+
+function detectMobileViewport(explicitMobile, host) {
+  if (explicitMobile !== undefined && explicitMobile !== null) {
+    return Boolean(explicitMobile);
+  }
+  if (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0) {
+    return window.innerWidth <= MOBILE_VIEWPORT_MAX_PX;
+  }
+  const hostW = host?.clientWidth || 0;
+  return hostW > 0 && hostW <= MOBILE_VIEWPORT_MAX_PX;
+}
+
+function countSceneMeshes(root) {
+  if (!root || typeof root.traverse !== 'function') return 0;
+  let count = 0;
+  root.traverse((obj) => {
+    if (obj.isMesh) count++;
+  });
+  return count;
+}
 
 export function kelvinOrAttrToColor(attrs = {}, defaultKelvin = 3000, outColor = new Color()) {
   if (
@@ -82,69 +141,98 @@ export function kelvinOrAttrToColor(attrs = {}, defaultKelvin = 3000, outColor =
 export async function createFloorplanViewer({
   host,
   modelUrl = null,
+  modelBytes = null,
   modelBuffer = null,
+  cacheKey = null,
+  idbCache = null,
+  snapshotCache = null,
   sidecarMetadata = null,
+  hass = null,
   bindings = {},
-  initialStates = {},
+  initialStates = null,
+  theme = null,
+  camera: cameraOpt = null,
   initialCamera = 'top',
+  mobile = undefined,
   lowPower = false,
+  acAirflow = false,
+  enableBatching = true,
   motionEnabled = true,
   crossRoomFactor = 0.11,
   wallStyle = { color: '#f4eee3', opacity: 0.56, capColor: '#b7b0a1' },
   hassConfig = null,
   materialEnhancer = null,
+  onSnap = null,
   onFrame = null,
   onRoomTap = null,
   onLightTap = null,
   onNotice = null,
+  onContextLost = null,
   onContextChange = null,
-  signal = null
+  onError = null,
+  signal = null,
+  rendererFactory = null,
+  _snapDebounceMs = SNAP_DEBOUNCE_MS,
+  _contextRebuildGraceMs = DEFAULT_CONTEXT_REBUILD_GRACE_MS
 }) {
   if (!host) throw new Error('createFloorplanViewer requires a DOM host element.');
-
-  const abortCtrl = new AbortController();
-  const localSignal = abortCtrl.signal;
-  if (signal) {
-    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    signal.addEventListener('abort', () => destroy(), { once: true });
-  }
 
   let destroyed = false;
   let active = true;
   let paused = false;
   let pendingResize = false;
   let contextLost = false;
+  let contextRebuildCount = 0;
   let rafId = 0;
+  let resizeDebounceTimer = 0;
+  let snapDebounceTimer = 0;
+  let contextHealTimer = 0;
+  let visibilityHealHandler = null;
   let totalFramesRendered = 0;
 
-  // Setup WebGLRenderer (shadowMap strictly disabled; heightfield contactShade handles soft occlusion)
-  const renderer = new WebGLRenderer({
-    alpha: true,
-    antialias: !lowPower,
-    powerPreference: 'low-power',
-    preserveDrawingBuffer: true
-  });
-  renderer.outputColorSpace = SRGBColorSpace;
-  renderer.toneMapping = ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.04;
-  renderer.shadowMap.enabled = false;
-  renderer.setClearColor(0xefe7db, 0);
+  let renderer = null;
+  let canvas = null;
+  let canvasAbortCtrl = null;
+  let resizeObs = null;
+  let snapCanvas = null;
+  let firstSnapCaptured = false;
+  let pendingSnap = false;
+  let lastSnapDataUrl = null;
 
-  const canvas = renderer.domElement;
-  canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none;user-select:none;';
-  canvas.setAttribute('aria-label', '实时暖米白三维户型视图');
-  canvas.tabIndex = 0;
-  host.replaceChildren(canvas);
+  const pointers = new Map();
+  let pointerDownOrigin = null;
+  let draggedDuringGesture = false;
+  const raycaster = new Raycaster();
+  const ndc = new Vector2();
 
-  const scene = new Scene();
-  const camera = new OrthographicCamera(-1, 1, 1, -1, 0.05, 180);
+  const abortCtrl = new AbortController();
+  const localSignal = abortCtrl.signal;
+  if (signal) {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    signal.addEventListener(
+      'abort',
+      () => {
+        abortCtrl.abort();
+        destroy();
+      },
+      { once: true }
+    );
+  }
 
-  const ambientLight = new HemisphereLight(0xfff8f0, 0xe7d4c4, 1.42);
-  const sunLight = new DirectionalLight(0xb0c8ff, 0.95);
-  sunLight.position.set(-5, 13, -7);
-  const fillLight = new DirectionalLight(0x819be9, 0.32);
-  fillLight.position.set(8, 4, 10);
-  scene.add(ambientLight, sunLight, sunLight.target, fillLight, fillLight.target);
+  const isMobile = detectMobileViewport(mobile, host);
+  const effectiveLowPower = Boolean(lowPower || isMobile);
+  const cache =
+    idbCache ||
+    (snapshotCache && typeof snapshotCache.get === 'function' ? snapshotCache : null) ||
+    (cacheKey || snapshotCache ? getSharedIdbCache() : null);
+
+  const isDarkThemeHint =
+    (typeof theme === 'string' && /midnight|obsidian|dusk|dark/i.test(theme)) ||
+    (theme && typeof theme === 'object' && Number.isFinite(theme.exposure) && theme.exposure < 0.96);
+  let currentExposure =
+    theme && typeof theme === 'object' && Number.isFinite(theme.exposure) ? theme.exposure : 1.04;
+  let snapBgColor =
+    (theme && typeof theme === 'object' && theme.bgHex) || (isDarkThemeHint ? '#141821' : '#efe7db');
 
   let modelRoot = null;
   let modelBox = null;
@@ -152,28 +240,34 @@ export async function createFloorplanViewer({
   const modelSize = new Vector3(10, 2.8, 10);
   let metadata = null;
   let degradedMode = false;
+  let mergeStats = { before: 0, after: 0, mergedGroups: 0, vcGroups: 0, removed: 0 };
 
   let fieldInfo = null;
   let roomField = null;
   let microTexture = null;
   let curtainsCtrl = null;
+  let airflowCtrl = null;
+  let airflowEnabled = Boolean(acAirflow);
   let skyCtrl = null;
   let windowUniforms = null;
   let stripUniforms = null;
-  let uCutY = { value: 2.85 };
+  const uCutY = { value: 2.85 };
   const uFacadeTop = { value: new Float32Array(MAX_SHADER_FACADES).fill(2.85) };
   const uHasFacadeAttr = { value: false };
-  const uWallCapColor = { value: new Color(wallStyle?.capColor || '#b7b0a1') };
+  const initialCapColor =
+    (theme && typeof theme === 'object' && theme.wallCapHex) || wallStyle?.capColor || '#b7b0a1';
+  const uWallCapColor = { value: new Color(initialCapColor) };
   const facadeTargetTops = new Float32Array(MAX_SHADER_FACADES).fill(2.85);
   let facadeTween = null;
 
   const spotEntries = [];
+  const hardwareSpotEntries = [];
   const stripEntries = [];
   const wallMaterials = new Set();
   let wallMode = 'smart'; // 'smart' | 'full' | 'transparent'
 
-  // Camera state (default to 'top' clean plan overview)
-  let cameraMode = initialCamera === 'axon' ? 'axon' : 'top';
+  const resolvedInitialCam = (cameraOpt || initialCamera) === 'axon' ? 'axon' : 'top';
+  let cameraMode = resolvedInitialCam;
   const spherical = new Spherical(1, DEFAULT_AXON_PHI, DEFAULT_AXON_THETA);
   if (cameraMode === 'top') {
     spherical.setFromVector3(TOP_DIRECTION);
@@ -185,30 +279,61 @@ export async function createFloorplanViewer({
   let viewWidth = Math.max(1, host.clientWidth || 640);
   let viewHeight = Math.max(1, host.clientHeight || 480);
 
-  // Light fade transition state (190ms)
+  const effectiveInitialStates = initialStates || hass?.states || {};
+  const effectiveHassConfig = hassConfig || hass?.config || null;
   let currentBindings = normalizeBindings(bindings);
-  let latestStates = { ...initialStates };
+  let latestStates = { ...effectiveInitialStates };
   let latestCoverOverrides = {};
   let latestWeatherId = currentBindings.weather || null;
   let prevLightLevels = new Map();
   let activeLightFade = null;
   let customTimeMs = Date.now();
 
-  // Load .glb bytes
-  let rawGlbBytes = null;
-  try {
-    if (modelBuffer) {
-      rawGlbBytes = modelBuffer instanceof ArrayBuffer
-        ? modelBuffer
-        : modelBuffer.buffer.slice(modelBuffer.byteOffset, modelBuffer.byteOffset + modelBuffer.byteLength);
-    } else if (modelUrl) {
-      const resp = await fetch(modelUrl, { signal: localSignal });
-      if (!resp.ok) {
-        throw new Error(`模型加载失败 (HTTP ${resp.status})`);
+  function throwIfAborted() {
+    if (destroyed || localSignal.aborted) {
+      if (modelRoot) {
+        disposeObject3D(modelRoot);
+        modelRoot = null;
       }
-      rawGlbBytes = await resp.arrayBuffer();
+      throw new DOMException('Aborted', 'AbortError');
+    }
+  }
+
+  // --- Phase 1: Model Fetch / Bytes Parse & Metadata Extraction (ZERO WebGL context allocated yet!) ---
+  const inlineBytes = modelBytes ?? modelBuffer ?? null;
+  let rawGlbBytes = null;
+
+  try {
+    throwIfAborted();
+
+    if (inlineBytes) {
+      rawGlbBytes = toArrayBuffer(inlineBytes);
+      if (!rawGlbBytes || rawGlbBytes.byteLength < 12) {
+        throw new Error('内联 3D 模型字节 (modelBytes) 无效或为空');
+      }
+    } else if (modelUrl) {
+      const modelStoreKey = cacheKey || modelUrl;
+      if (cache && cacheKey) {
+        const cachedModel = await cache.get(IDB_STORES.MODELS, modelStoreKey);
+        throwIfAborted();
+        if (cachedModel instanceof ArrayBuffer || ArrayBuffer.isView(cachedModel)) {
+          rawGlbBytes = toArrayBuffer(cachedModel);
+        }
+      }
+      if (!rawGlbBytes) {
+        const resp = await fetch(modelUrl, { signal: localSignal });
+        throwIfAborted();
+        if (!resp.ok) {
+          throw new Error(`模型加载失败 (HTTP ${resp.status})`);
+        }
+        rawGlbBytes = await resp.arrayBuffer();
+        throwIfAborted();
+        if (cache && cacheKey && isValidGlbBuffer(rawGlbBytes)) {
+          cache.set(IDB_STORES.MODELS, modelStoreKey, rawGlbBytes).catch(() => {});
+        }
+      }
     } else {
-      throw new Error('未配置 3D 模型地址 (model_url)');
+      throw new Error('未配置 3D 模型地址 (model_url) 或模型字节 (modelBytes)');
     }
 
     const manager = new LoadingManager();
@@ -219,7 +344,7 @@ export async function createFloorplanViewer({
 
     const loader = new GLTFLoader(manager);
     const gltf = await loader.parseAsync(rawGlbBytes, '');
-    if (localSignal.aborted) {
+    if (destroyed || localSignal.aborted) {
       disposeObject3D(gltf.scene);
       throw new DOMException('Aborted', 'AbortError');
     }
@@ -247,14 +372,16 @@ export async function createFloorplanViewer({
       });
     }
   } catch (err) {
-    if (err?.name === 'AbortError') throw err;
+    if (err?.name === 'AbortError' || destroyed || localSignal.aborted) {
+      throw err?.name === 'AbortError' ? err : new DOMException('Aborted', 'AbortError');
+    }
     degradedMode = true;
+    onError?.(err);
     onNotice?.({
       level: 'warn',
       code: 'MODEL_LOAD_FAILED',
       message: `三维模型加载异常，已进入安全降级视图：${err?.message || '未知错误'}`
     });
-    // Build a gentle warm fallback placeholder slab so the card never crashes or goes blank
     const fallbackGroup = new Group();
     const slab = new Mesh(
       new BoxGeometry(6, 0.12, 4.5),
@@ -268,6 +395,32 @@ export async function createFloorplanViewer({
     metadata = buildFallbackMetadata(modelBox);
   }
 
+  throwIfAborted();
+
+  const fieldResolution = isMobile ? 128 : 512;
+  const fieldStoreKey = cacheKey ? `${cacheKey}:field:${fieldResolution}` : null;
+  let cachedFieldBytes = null;
+  if (!degradedMode && metadata && cache && fieldStoreKey) {
+    const cachedVal = await cache.get(IDB_STORES.FIELDS, fieldStoreKey);
+    throwIfAborted();
+    if (cachedVal instanceof Uint8Array) {
+      cachedFieldBytes = cachedVal;
+    } else if (cachedVal instanceof ArrayBuffer) {
+      cachedFieldBytes = new Uint8Array(cachedVal);
+    }
+  }
+
+  // --- Phase 2: Scene Setup, Heightfield Bake/Reuse, Shader Attachment & 2-Pass Static Batching ---
+  const scene = new Scene();
+  const orthoCam = new OrthographicCamera(-1, 1, 1, -1, 0.05, 180);
+
+  const ambientLight = new HemisphereLight(0xfff8f0, 0xe7d4c4, 1.42);
+  const sunLight = new DirectionalLight(0xb0c8ff, 0.95);
+  sunLight.position.set(-5, 13, -7);
+  const fillLight = new DirectionalLight(0x819be9, 0.32);
+  fillLight.position.set(8, 4, 10);
+  scene.add(ambientLight, sunLight, sunLight.target, fillLight, fillLight.target);
+
   uCutY.value = Number.isFinite(metadata?.cutHeight)
     ? metadata.cutHeight
     : Math.max(2.6, modelBox.max.y + 0.05);
@@ -280,10 +433,9 @@ export async function createFloorplanViewer({
     fill: fillLight,
     center: modelCenter,
     northDeg: metadata?.northDeg || 0,
-    config: hassConfig
+    config: effectiveHassConfig
   });
 
-  // Collect wall materials for solid/transparent toggle
   const wallsGroup = modelRoot.getObjectByName('BuildingWalls');
   if (wallsGroup) {
     wallsGroup.traverse((obj) => {
@@ -297,10 +449,35 @@ export async function createFloorplanViewer({
   }
 
   if (!degradedMode && metadata) {
-    // 1. Setup SpotLights & Strip lights from metadata.lights
     const roomIndexById = new Map((metadata.rooms || []).map((r, i) => [r.id, i + 1]));
+    const allLightsMeta = metadata.lights || [];
 
-    for (const lCfg of metadata.lights || []) {
+    // On mobile, cap hardware SpotLights added to scene so fragment shaders compile fast & stay within mobile uniform limits;
+    // remaining lights still illuminate their rooms via the 128x128 roomGlow light-pool & roomColor bounce!
+    const nonStripCandidates = [];
+    for (let idx = 0; idx < allLightsMeta.length; idx++) {
+      const lCfg = allLightsMeta[idx];
+      const isStrip = lCfg.kind === 'strip' && (Array.isArray(lCfg.span) || Array.isArray(lCfg.bounds));
+      if (!isStrip) {
+        const isMain = lCfg.kind === 'ceiling' || String(lCfg.profile || '').endsWith('-main');
+        nonStripCandidates.push({ idx, isMain });
+      }
+    }
+
+    const hardwareAllowedIdx = new Set();
+    if (!isMobile || nonStripCandidates.length <= MAX_MOBILE_HARDWARE_SPOTLIGHTS) {
+      for (const c of nonStripCandidates) hardwareAllowedIdx.add(c.idx);
+    } else {
+      const prioritized = [...nonStripCandidates].sort(
+        (a, b) => Number(b.isMain) - Number(a.isMain) || a.idx - b.idx
+      );
+      for (let i = 0; i < MAX_MOBILE_HARDWARE_SPOTLIGHTS; i++) {
+        hardwareAllowedIdx.add(prioritized[i].idx);
+      }
+    }
+
+    for (let idx = 0; idx < allLightsMeta.length; idx++) {
+      const lCfg = allLightsMeta[idx];
       const rIdx =
         lCfg.roomIndex ||
         roomIndexById.get(lCfg.roomId) ||
@@ -314,7 +491,7 @@ export async function createFloorplanViewer({
           level: 0,
           color: kelvinOrAttrToColor({}, lCfg.kelvin, new Color())
         });
-      } else {
+      } else if (hardwareAllowedIdx.has(idx)) {
         const spot = new SpotLight(
           0xffffff,
           0,
@@ -327,26 +504,49 @@ export async function createFloorplanViewer({
         const tgt = lCfg.target || [lCfg.position[0], 0, lCfg.position[2]];
         spot.target.position.fromArray(tgt);
         scene.add(spot, spot.target);
-        spotEntries.push({
+        const entry = {
           id: lCfg.id,
           config: lCfg,
           roomIndex: rIdx,
           light: spot,
+          isHardware: true,
+          strength: 0
+        };
+        spotEntries.push(entry);
+        hardwareSpotEntries.push(entry);
+      } else {
+        // Mobile pool-driven virtual spotlight (zero extra WebGL SpotLight uniforms)
+        spotEntries.push({
+          id: lCfg.id,
+          config: lCfg,
+          roomIndex: rIdx,
+          light: { intensity: 0, color: new Color(0xffffff) },
+          isHardware: false,
           strength: 0
         });
       }
     }
 
-    // 2. Build pleated curtains
+    // Build pleated curtains
     curtainsCtrl = createCurtainsController(metadata.curtains || []);
     modelRoot.add(curtainsCtrl.root);
 
-    // 3. Optional pre-bake material customization hook
+    // Build optional dynamic 3D AC / fresh-air airflow ribbons
+    airflowCtrl = createAirflowController(scene, metadata.rooms || []);
+
     if (typeof materialEnhancer === 'function') {
-      materialEnhancer({ root: modelRoot, scene, Color, Group, Mesh, BufferGeometry, MeshStandardMaterial });
+      materialEnhancer({
+        root: modelRoot,
+        scene,
+        Color,
+        Group,
+        Mesh,
+        BufferGeometry,
+        MeshStandardMaterial
+      });
     }
 
-    // 4. Detect exterior `_facade` vertex attribute & guard any mixed meshes without `_facade`
+    // Detect exterior `_facade` vertex attribute & guard meshes without `_facade`
     let detectedFacadeAttr = false;
     modelRoot.traverse((obj) => {
       if (obj.isMesh && obj.geometry?.attributes?._facade) {
@@ -355,7 +555,6 @@ export async function createFloorplanViewer({
     });
     if (detectedFacadeAttr && Array.isArray(metadata.facades) && metadata.facades.length > 0) {
       uHasFacadeAttr.value = true;
-      // Ensure dynamically generated meshes (like pleated curtains) without `_facade` default to -1.0 instead of WebGL's 0.0!
       modelRoot.traverse((obj) => {
         if (!obj.isMesh || !obj.geometry || obj.geometry.attributes._facade) return;
         const count = obj.geometry.attributes.position?.count || 0;
@@ -368,16 +567,21 @@ export async function createFloorplanViewer({
       uHasFacadeAttr.value = false;
     }
 
-    // 5. Bake 512x512 RGBA heightfield (R) + room ID (G) DataTexture & 128x128 soft light pool
-    fieldInfo = bakeFieldDataTexture(modelRoot, metadata, 512);
+    // Bake (or hydrate cached Uint8Array) RGBA heightfield (R) + room ID (G) DataTexture
+    fieldInfo = bakeFieldDataTexture(modelRoot, metadata, fieldResolution, cachedFieldBytes);
+    if (!fieldInfo.cached && cache && fieldStoreKey && fieldInfo.data) {
+      cache.set(IDB_STORES.FIELDS, fieldStoreKey, fieldInfo.data, { ver: 2 }).catch(() => {});
+    }
+
     roomField = createRoomLightingField(fieldInfo, metadata, spotEntries, stripEntries);
     windowUniforms = createWindowUniforms(metadata.windows || []);
     stripUniforms = createStripUniforms(stripEntries);
-    const spotRooms = Int32Array.from(spotEntries.map((s) => s.roomIndex || 0));
+    const spotRooms = Int32Array.from(hardwareSpotEntries.map((s) => s.roomIndex || 0));
     microTexture = createMicroTexture();
 
     const shaderCtx = {
-      lowPower,
+      lowPower: effectiveLowPower,
+      mobile: isMobile,
       fieldInfo,
       roomField,
       skyUniforms: skyCtrl.uniforms,
@@ -408,9 +612,90 @@ export async function createFloorplanViewer({
     });
   }
 
+  // Execute 2-Pass static mesh batching BEFORE first renderer.render() to prevent double VRAM upload peak
+  if (enableBatching && modelRoot) {
+    mergeStats = mergeStaticMeshes(modelRoot);
+  } else {
+    const count = countSceneMeshes(modelRoot);
+    mergeStats = { before: count, after: count, mergedGroups: 0, vcGroups: 0, removed: 0 };
+  }
+
   scene.add(modelRoot);
 
-  // Sync window aperture opening ratios from curtains
+  function createWebGlRendererInstance() {
+    const glOpts = {
+      alpha: true,
+      antialias: !effectiveLowPower,
+      stencil: false,
+      depth: true,
+      powerPreference: 'low-power',
+      preserveDrawingBuffer: false
+    };
+    return typeof rendererFactory === 'function'
+      ? rendererFactory(glOpts)
+      : new WebGLRenderer(glOpts);
+  }
+
+  function releaseCurrentRenderer() {
+    if (canvasAbortCtrl) {
+      canvasAbortCtrl.abort();
+      canvasAbortCtrl = null;
+    }
+    if (canvas) {
+      try {
+        canvas.width = 1;
+        canvas.height = 1;
+        canvas.remove?.();
+      } catch {
+        // Ignore DOM teardown errors
+      }
+      canvas = null;
+    }
+    if (renderer) {
+      // Strictly avoid synchronous forceContextLoss() which can poison iOS WKWebView GPU process
+      renderer.renderLists?.dispose?.();
+      renderer.dispose?.();
+      renderer = null;
+    }
+  }
+
+  function mountRendererAndBindEvents() {
+    releaseCurrentRenderer();
+    renderer = createWebGlRendererInstance();
+    renderer.outputColorSpace = SRGBColorSpace;
+    renderer.toneMapping = ACESFilmicToneMapping;
+    renderer.toneMappingExposure = currentExposure;
+    if (renderer.shadowMap) {
+      renderer.shadowMap.enabled = false;
+    }
+    renderer.setClearColor(0xefe7db, 0);
+
+    canvas = renderer.domElement;
+    if (canvas.style) {
+      canvas.style.cssText =
+        'display:block;width:100%;height:100%;touch-action:none;user-select:none;';
+      canvas.style.cursor = cameraMode === 'axon' ? 'grab' : 'pointer';
+    }
+    canvas.setAttribute?.('aria-label', '实时暖米白三维户型视图');
+    canvas.tabIndex = 0;
+    host.replaceChildren(canvas);
+
+    canvasAbortCtrl = new AbortController();
+    const evtOpts = { signal: canvasAbortCtrl.signal };
+    canvas.addEventListener?.('pointerdown', onPointerDown, evtOpts);
+    canvas.addEventListener?.('pointermove', onPointerMove, evtOpts);
+    canvas.addEventListener?.('pointerup', onPointerUp, evtOpts);
+    canvas.addEventListener?.('pointercancel', onPointerUp, evtOpts);
+    canvas.addEventListener?.('wheel', onWheel, { ...evtOpts, passive: false });
+    canvas.addEventListener?.('keydown', onKeyDown, evtOpts);
+    canvas.addEventListener?.('webglcontextlost', handleContextLost, evtOpts);
+    canvas.addEventListener?.('webglcontextrestored', handleContextRestored, evtOpts);
+  }
+
+  // --- Phase 3: Create WebGLRenderer only now that model & scene are 100% ready ---
+  throwIfAborted();
+  mountRendererAndBindEvents();
+
   function syncWindowApertures() {
     if (!windowUniforms || !curtainsCtrl || !metadata?.windows) return;
     const arr = windowUniforms.uWindowOpen.value;
@@ -537,6 +822,67 @@ export async function createFloorplanViewer({
     return out;
   }
 
+  function hasSnapConsumer() {
+    return typeof onSnap === 'function' || Boolean(snapshotCache && cacheKey);
+  }
+
+  function scheduleDebouncedSnap() {
+    if (!firstSnapCaptured || !hasSnapConsumer() || destroyed) return;
+    if (snapDebounceTimer) clearTimeout(snapDebounceTimer);
+    snapDebounceTimer = setTimeout(() => {
+      snapDebounceTimer = 0;
+      if (destroyed || !active || paused || contextLost) return;
+      pendingSnap = true;
+      requestRender();
+    }, _snapDebounceMs);
+    snapDebounceTimer.unref?.();
+  }
+
+  function captureSnapshotInRenderStack() {
+    if (destroyed || contextLost || !canvas || typeof document === 'undefined') return null;
+    const srcW = Number(canvas.width) || viewWidth;
+    const srcH = Number(canvas.height) || viewHeight;
+    if (!(srcW >= 8 && srcH >= 8)) return null;
+
+    const targetW = SNAP_TARGET_WIDTH;
+    const targetH = Math.max(1, Math.round((srcH / srcW) * targetW));
+    try {
+      if (!snapCanvas) {
+        snapCanvas = document.createElement('canvas');
+      }
+      if (!snapCanvas) return null;
+      if (snapCanvas.width !== targetW) snapCanvas.width = targetW;
+      if (snapCanvas.height !== targetH) snapCanvas.height = targetH;
+
+      const ctx2d = snapCanvas.getContext?.('2d');
+      if (!ctx2d) return null;
+
+      ctx2d.fillStyle = snapBgColor || '#efe7db';
+      ctx2d.fillRect(0, 0, targetW, targetH);
+      ctx2d.drawImage(canvas, 0, 0, targetW, targetH);
+
+      const dataUrl = snapCanvas.toDataURL?.('image/jpeg', SNAP_JPEG_QUALITY);
+      if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+        return null;
+      }
+
+      lastSnapDataUrl = dataUrl;
+      if (cacheKey) {
+        if (snapshotCache && typeof snapshotCache.set === 'function') {
+          Promise.resolve(snapshotCache.set(IDB_STORES.SNAPSHOTS, cacheKey, dataUrl)).catch(() => {});
+        } else if (snapshotCache && cache) {
+          cache.set(IDB_STORES.SNAPSHOTS, cacheKey, dataUrl).catch(() => {});
+        }
+      }
+      if (typeof onSnap === 'function') {
+        onSnap(dataUrl);
+      }
+      return dataUrl;
+    } catch {
+      return null;
+    }
+  }
+
   function updateStates(nextStates = {}, coverOverrides = null, weatherOverride = undefined, nowMs = undefined) {
     if (destroyed) return;
     latestStates = nextStates || {};
@@ -567,7 +913,17 @@ export async function createFloorplanViewer({
       needRender = true;
     }
 
-    // 3. Luminaires with 190ms breathing transition
+    // 3. Optional dynamic 3D AC / fresh-air airflow ribbons
+    if (airflowCtrl) {
+      if (airflowCtrl.sync(latestStates, currentBindings, airflowEnabled)) {
+        needRender = true;
+      }
+      if (airflowCtrl.isActive()) {
+        needRender = true;
+      }
+    }
+
+    // 4. Luminaires with 190ms breathing transition
     if (!degradedMode) {
       const allLightItems = [...spotEntries, ...stripEntries];
       const fades = [];
@@ -615,6 +971,7 @@ export async function createFloorplanViewer({
     }
 
     if (needRender) {
+      scheduleDebouncedSnap();
       requestRender();
     }
   }
@@ -622,21 +979,27 @@ export async function createFloorplanViewer({
   function updateProjection() {
     if (!modelBox || viewWidth < 2 || viewHeight < 2) return;
     const aspect = viewWidth / viewHeight;
-    // Stable locked framing scale across top <-> axon rotation so stage scale never jumps!
-    const topFit = 1.15 * Math.max(modelSize.x / aspect, modelSize.y * TOP_DIRECTION.z + modelSize.z * TOP_DIRECTION.y);
+    const topFit =
+      1.15 *
+      Math.max(
+        modelSize.x / aspect,
+        modelSize.y * TOP_DIRECTION.z + modelSize.z * TOP_DIRECTION.y
+      );
     const c = Math.abs(Math.cos(spherical.theta));
     const s = Math.abs(Math.sin(spherical.theta));
     const projW = c * modelSize.x + s * modelSize.z;
-    const projH = (s * modelSize.x + c * modelSize.z) * Math.cos(spherical.phi) + modelSize.y * Math.sin(spherical.phi);
+    const projH =
+      (s * modelSize.x + c * modelSize.z) * Math.cos(spherical.phi) +
+      modelSize.y * Math.sin(spherical.phi);
     const span = 0.5 * Math.max(topFit, 1.06 * Math.max(projW / aspect, projH));
     if (!(span > 0) || !Number.isFinite(span)) return;
 
     const half = 1 / zoomScale;
-    camera.left = (panX - half) * span * aspect;
-    camera.right = (panX + half) * span * aspect;
-    camera.top = (panY + half) * span;
-    camera.bottom = (panY - half) * span;
-    camera.updateProjectionMatrix();
+    orthoCam.left = (panX - half) * span * aspect;
+    orthoCam.right = (panX + half) * span * aspect;
+    orthoCam.top = (panY + half) * span;
+    orthoCam.bottom = (panY - half) * span;
+    orthoCam.updateProjectionMatrix();
   }
 
   function updateFacadeTargets(animate = true) {
@@ -650,8 +1013,8 @@ export async function createFloorplanViewer({
     let camNx = 0;
     let camNz = 1;
     if (useCutaway) {
-      const dx = camera.position.x - modelCenter.x;
-      const dz = camera.position.z - modelCenter.z;
+      const dx = orthoCam.position.x - modelCenter.x;
+      const dz = orthoCam.position.z - modelCenter.z;
       const len = Math.hypot(dx, dz);
       if (len > 1e-4) {
         camNx = dx / len;
@@ -702,15 +1065,15 @@ export async function createFloorplanViewer({
       camDir.setFromSpherical(spherical);
     }
     const dist = Math.max(14, modelSize.length() * 1.48);
-    camera.position.copy(modelCenter).addScaledVector(camDir, dist);
-    camera.lookAt(modelCenter);
-    camera.updateMatrixWorld();
+    orthoCam.position.copy(modelCenter).addScaledVector(camDir, dist);
+    orthoCam.lookAt(modelCenter);
+    orthoCam.updateMatrixWorld();
     updateProjection();
     updateFacadeTargets(animateFacades);
   }
 
   function handleResize(renderAsync = true) {
-    if (destroyed || contextLost) return false;
+    if (destroyed || contextLost || !renderer) return false;
     const w = host.clientWidth;
     const h = host.clientHeight;
     if (!active || paused || w < 2 || h < 2) {
@@ -720,12 +1083,10 @@ export async function createFloorplanViewer({
     pendingResize = false;
     viewWidth = w;
     viewHeight = h;
-    const maxPixels = lowPower ? 1400000 : 2800000;
-    const dpr = Math.min(
-      window.devicePixelRatio || 1,
-      lowPower ? 1.25 : w <= 540 ? 2.4 : 2.0,
-      Math.sqrt(maxPixels / (w * h))
-    );
+    const maxPixels = effectiveLowPower ? 1400000 : 2800000;
+    const rawDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const dprCap = effectiveLowPower ? 1.25 : w <= 540 ? 2.4 : 2.0;
+    const dpr = Math.min(rawDpr, dprCap, Math.sqrt(maxPixels / (w * h)));
     renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
     syncCameraTransform(false);
@@ -741,7 +1102,8 @@ export async function createFloorplanViewer({
     if (cameraTween) {
       const t = Math.min(1, Math.max(0, (now - cameraTween.startedAt) / CAMERA_TWEEN_MS));
       const ease = t * t * (3 - 2 * t);
-      spherical.theta = cameraTween.fromTheta + (cameraTween.toTheta - cameraTween.fromTheta) * ease;
+      spherical.theta =
+        cameraTween.fromTheta + (cameraTween.toTheta - cameraTween.fromTheta) * ease;
       spherical.phi = cameraTween.fromPhi + (cameraTween.toPhi - cameraTween.fromPhi) * ease;
       if (t >= 1) {
         cameraTween = null;
@@ -755,7 +1117,8 @@ export async function createFloorplanViewer({
       const t = Math.min(1, Math.max(0, (now - facadeTween.startedAt) / FACADE_TWEEN_MS));
       const ease = t * t * (3 - 2 * t);
       for (let i = 0; i < MAX_SHADER_FACADES; i++) {
-        uFacadeTop.value[i] = facadeTween.from[i] + (facadeTween.to[i] - facadeTween.from[i]) * ease;
+        uFacadeTop.value[i] =
+          facadeTween.from[i] + (facadeTween.to[i] - facadeTween.from[i]) * ease;
       }
       curtainsCtrl?.syncFacadeCutaway(uFacadeTop.value);
       if (t >= 1) {
@@ -788,21 +1151,39 @@ export async function createFloorplanViewer({
       }
     }
 
+    if (airflowCtrl && airflowCtrl.isActive()) {
+      airflowCtrl.tick(now);
+      keepAnimating = true;
+    }
+
     return keepAnimating;
   }
 
   const projTmp = new Vector3();
   function renderFrame(now = performance.now()) {
     rafId = 0;
-    if (destroyed || !active || paused || contextLost) return;
+    if (destroyed || !active || paused || contextLost || !renderer) return;
 
     const more = tickAnimations(now);
-    renderer.render(scene, camera);
+    renderer.render(scene, orthoCam);
     totalFramesRendered++;
+
+    // Capture 390px JPEG snapshot synchronously inside the render stack (without preserveDrawingBuffer: true!)
+    if ((!firstSnapCaptured || pendingSnap) && (!more || pendingSnap)) {
+      if (viewWidth >= 16 && viewHeight >= 16) {
+        firstSnapCaptured = true;
+        pendingSnap = false;
+        if (hasSnapConsumer()) {
+          captureSnapshotInRenderStack();
+        }
+      }
+    }
 
     if (typeof onFrame === 'function') {
       const projectedRooms = (metadata?.rooms || []).map((r) => {
-        projTmp.set(r.center?.[0] ?? 0, (r.center?.[1] ?? 0) + 0.3, r.center?.[2] ?? 0).project(camera);
+        projTmp
+          .set(r.center?.[0] ?? 0, (r.center?.[1] ?? 0) + 0.3, r.center?.[2] ?? 0)
+          .project(orthoCam);
         return {
           id: r.id,
           name: r.name,
@@ -823,18 +1204,25 @@ export async function createFloorplanViewer({
 
   function requestRender() {
     if (rafId || destroyed || !active || paused || contextLost) return;
-    rafId = requestAnimationFrame(renderFrame);
+    const scheduleRaf =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame
+        : (cb) => setTimeout(() => cb(performance.now()), 16);
+    rafId = scheduleRaf(renderFrame);
   }
 
-  // Pointer gestures (orbit drag, pinch zoom, wheel zoom, and tap picking!)
-  const pointers = new Map();
-  let pointerDownOrigin = null;
-  let draggedDuringGesture = false;
-  const raycaster = new Raycaster();
-  const ndc = new Vector2();
+  function cancelPendingRaf() {
+    if (!rafId) return;
+    if (typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    } else {
+      clearTimeout(rafId);
+    }
+    rafId = 0;
+  }
 
   function onPointerDown(e) {
-    if (destroyed || contextLost || (e.button !== 0 && e.pointerType === 'mouse')) return;
+    if (destroyed || contextLost || !canvas || (e.button !== 0 && e.pointerType === 'mouse')) return;
     if (pointers.size >= 2) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
@@ -844,18 +1232,21 @@ export async function createFloorplanViewer({
       draggedDuringGesture = true;
     }
     try {
-      canvas.setPointerCapture(e.pointerId);
+      canvas.setPointerCapture?.(e.pointerId);
     } catch {
       // Ignore synthetic events without valid pointerId
     }
-    if (cameraMode === 'axon') canvas.style.cursor = 'grabbing';
+    if (cameraMode === 'axon' && canvas.style) canvas.style.cursor = 'grabbing';
   }
 
   function onPointerMove(e) {
     const pt = pointers.get(e.pointerId);
     if (!pt) return;
 
-    if (pointerDownOrigin && Math.hypot(e.clientX - pointerDownOrigin.x, e.clientY - pointerDownOrigin.y) > 6) {
+    if (
+      pointerDownOrigin &&
+      Math.hypot(e.clientX - pointerDownOrigin.x, e.clientY - pointerDownOrigin.y) > 6
+    ) {
       draggedDuringGesture = true;
     }
 
@@ -866,7 +1257,11 @@ export async function createFloorplanViewer({
           const prevDist = Math.hypot(pt.x - other.x, pt.y - other.y);
           const nextDist = Math.hypot(e.clientX - other.x, e.clientY - other.y);
           if (prevDist > 8 && nextDist > 8) {
-            zoomAtClientPoint(nextDist / prevDist, (e.clientX + other.x) * 0.5, (e.clientY + other.y) * 0.5);
+            zoomAtClientPoint(
+              nextDist / prevDist,
+              (e.clientX + other.x) * 0.5,
+              (e.clientY + other.y) * 0.5
+            );
           }
         }
       } else if (draggedDuringGesture) {
@@ -876,6 +1271,7 @@ export async function createFloorplanViewer({
         spherical.phi = Math.max(PHI_LIMITS[0], Math.min(PHI_LIMITS[1], spherical.phi + dPhi));
         cameraTween = null;
         syncCameraTransform();
+        scheduleDebouncedSnap();
         requestRender();
       }
     }
@@ -886,15 +1282,17 @@ export async function createFloorplanViewer({
 
   function onPointerUp(e) {
     const hadPointer = pointers.delete(e.pointerId);
-    if (hadPointer) {
+    if (hadPointer && canvas) {
       try {
-        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture?.(e.pointerId);
       } catch {
         // Ignore
       }
     }
     if (pointers.size === 0) {
-      canvas.style.cursor = cameraMode === 'axon' ? 'grab' : 'pointer';
+      if (canvas?.style) {
+        canvas.style.cursor = cameraMode === 'axon' ? 'grab' : 'pointer';
+      }
       if (pointerDownOrigin && pointerDownOrigin.id === e.pointerId && !draggedDuringGesture) {
         handleCanvasTap(e.clientX, e.clientY);
       }
@@ -903,9 +1301,9 @@ export async function createFloorplanViewer({
   }
 
   function handleCanvasTap(clientX, clientY) {
-    if (!metadata || destroyed) return;
-    const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
+    if (!metadata || destroyed || !canvas) return;
+    const rect = canvas.getBoundingClientRect?.();
+    if (!rect || !rect.width || !rect.height) return;
     const localX = clientX - rect.left;
     const localY = clientY - rect.top;
 
@@ -913,7 +1311,7 @@ export async function createFloorplanViewer({
     let closestLight = null;
     let bestDist = 24;
     for (const l of metadata.lights || []) {
-      projTmp.fromArray(l.position).project(camera);
+      projTmp.fromArray(l.position).project(orthoCam);
       const sx = ((projTmp.x + 1) * rect.width) / 2;
       const sy = ((1 - projTmp.y) * rect.height) / 2;
       const d = Math.hypot(localX - sx, localY - sy);
@@ -927,15 +1325,19 @@ export async function createFloorplanViewer({
       return;
     }
 
-    // 2. Raycast into 3D floor/furniture meshes (or ground Y=0 plane fallback) to identify tapped room
+    // 2. Raycast into 3D floor/merged meshes (or ground Y=0 plane fallback) to identify tapped room
     ndc.x = (localX / rect.width) * 2 - 1;
     ndc.y = -(localY / rect.height) * 2 + 1;
-    raycaster.setFromCamera(ndc, camera);
+    raycaster.setFromCamera(ndc, orthoCam);
 
     let hitPoint = null;
-    const floorsNode = modelRoot?.getObjectByName('BuildingFloors') || modelRoot;
-    if (floorsNode) {
-      const hits = raycaster.intersectObject(floorsNode, true);
+    const floorsGroup = modelRoot?.getObjectByName('BuildingFloors');
+    const pickTarget =
+      floorsGroup && floorsGroup.children && floorsGroup.children.length > 0
+        ? floorsGroup
+        : modelRoot;
+    if (pickTarget) {
+      const hits = raycaster.intersectObject(pickTarget, true);
       if (hits.length > 0) {
         hitPoint = hits[0].point;
       }
@@ -966,13 +1368,15 @@ export async function createFloorplanViewer({
     panY = Math.max(-limit, Math.min(limit, panY + normY * delta));
     zoomScale = next;
     updateProjection();
+    scheduleDebouncedSnap();
     requestRender();
     return true;
   }
 
   function zoomAtClientPoint(factor, clientX, clientY) {
-    const rect = canvas.getBoundingClientRect();
-    if (!rect.width || !rect.height) return false;
+    if (!canvas) return false;
+    const rect = canvas.getBoundingClientRect?.();
+    if (!rect || !rect.width || !rect.height) return false;
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ny = 1 - ((clientY - rect.top) / rect.height) * 2;
     return zoomBy(factor, nx, ny);
@@ -1006,43 +1410,135 @@ export async function createFloorplanViewer({
       spherical.theta = (spherical.theta + keyDelta[0]) % (Math.PI * 2);
       spherical.phi = Math.max(PHI_LIMITS[0], Math.min(PHI_LIMITS[1], spherical.phi + keyDelta[1]));
       syncCameraTransform();
+      scheduleDebouncedSnap();
       requestRender();
     }
   }
 
-  // WebGL Context Loss & Automatic Restoration
+  function clearContextHealPending() {
+    if (contextHealTimer) {
+      clearTimeout(contextHealTimer);
+      contextHealTimer = 0;
+    }
+    if (visibilityHealHandler && typeof document !== 'undefined') {
+      document.removeEventListener?.('visibilitychange', visibilityHealHandler);
+      visibilityHealHandler = null;
+    }
+  }
+
+  function markGpuResourcesNeedsUpdate() {
+    if (fieldInfo?.texture) fieldInfo.texture.needsUpdate = true;
+    if (roomField?.glowTexture) roomField.glowTexture.needsUpdate = true;
+    if (microTexture) microTexture.needsUpdate = true;
+    scene.traverse((obj) => {
+      if (obj.isMesh && obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m) m.needsUpdate = true;
+        }
+      }
+    });
+  }
+
+  function attemptContextRebuild() {
+    contextHealTimer = 0;
+    if (destroyed || !contextLost || contextRebuildCount >= MAX_CONTEXT_REBUILDS) return;
+
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      scheduleContextSelfHeal();
+      return;
+    }
+
+    contextRebuildCount++;
+    try {
+      mountRendererAndBindEvents();
+      contextLost = false;
+      markGpuResourcesNeedsUpdate();
+      handleResize(false);
+      applyInstantLightStates(latestStates);
+      onContextLost?.({
+        lost: false,
+        rebuilt: true,
+        rebuildAttempts: contextRebuildCount,
+        maxRebuilds: MAX_CONTEXT_REBUILDS
+      });
+      onContextChange?.({ lost: false, rebuilt: true });
+      onNotice?.({
+        level: 'info',
+        code: 'WEBGL_CONTEXT_RESTORED',
+        message: ''
+      });
+      if (active && !paused) {
+        renderFrame(performance.now());
+      }
+    } catch (err) {
+      onError?.(err);
+    }
+  }
+
+  function scheduleContextSelfHeal() {
+    clearContextHealPending();
+    if (destroyed || !contextLost || contextRebuildCount >= MAX_CONTEXT_REBUILDS) return;
+
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      visibilityHealHandler = () => {
+        if (document.visibilityState === 'hidden') return;
+        if (visibilityHealHandler) {
+          document.removeEventListener?.('visibilitychange', visibilityHealHandler);
+          visibilityHealHandler = null;
+        }
+        contextHealTimer = setTimeout(attemptContextRebuild, _contextRebuildGraceMs);
+        contextHealTimer.unref?.();
+      };
+      document.addEventListener?.('visibilitychange', visibilityHealHandler);
+      return;
+    }
+
+    contextHealTimer = setTimeout(attemptContextRebuild, _contextRebuildGraceMs);
+    contextHealTimer.unref?.();
+  }
+
+  // WebGL Context Loss & Visibility-Gated Self-Healing (max 2 rebuilds)
   function handleContextLost(e) {
-    e.preventDefault();
+    e?.preventDefault?.();
     contextLost = true;
     pointers.clear();
-    if (rafId) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
+    cancelPendingRaf();
+    if (snapDebounceTimer) {
+      clearTimeout(snapDebounceTimer);
+      snapDebounceTimer = 0;
     }
+
+    onContextLost?.({
+      lost: true,
+      canRebuild: contextRebuildCount < MAX_CONTEXT_REBUILDS,
+      rebuildAttempts: contextRebuildCount,
+      maxRebuilds: MAX_CONTEXT_REBUILDS,
+      snapshot: lastSnapDataUrl
+    });
     onContextChange?.({ lost: true });
     onNotice?.({
       level: 'warn',
       code: 'WEBGL_CONTEXT_LOST',
       message: '图形加速上下文暂时挂起，正在自动恢复三维视图…'
     });
+
+    scheduleContextSelfHeal();
   }
 
   function handleContextRestored() {
+    clearContextHealPending();
     contextLost = false;
-    if (fieldInfo?.texture) fieldInfo.texture.needsUpdate = true;
-    if (roomField?.glowTexture) roomField.glowTexture.needsUpdate = true;
-    if (microTexture) microTexture.needsUpdate = true;
-    modelRoot?.traverse((obj) => {
-      if (obj.isMesh && obj.material) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        mats.forEach((m) => {
-          m.needsUpdate = true;
-        });
-      }
-    });
-    handleResize();
+    markGpuResourcesNeedsUpdate();
+    handleResize(false);
     applyInstantLightStates(latestStates);
-    onContextChange?.({ lost: false });
+    onContextLost?.({
+      lost: false,
+      rebuilt: false,
+      rebuildAttempts: contextRebuildCount,
+      maxRebuilds: MAX_CONTEXT_REBUILDS
+    });
+    onContextChange?.({ lost: false, rebuilt: false });
     onNotice?.({
       level: 'info',
       code: 'WEBGL_CONTEXT_RESTORED',
@@ -1051,24 +1547,29 @@ export async function createFloorplanViewer({
     requestRender();
   }
 
-  const evtOpts = { signal: localSignal };
-  canvas.addEventListener('pointerdown', onPointerDown, evtOpts);
-  canvas.addEventListener('pointermove', onPointerMove, evtOpts);
-  canvas.addEventListener('pointerup', onPointerUp, evtOpts);
-  canvas.addEventListener('pointercancel', onPointerUp, evtOpts);
-  canvas.addEventListener('wheel', onWheel, { ...evtOpts, passive: false });
-  canvas.addEventListener('keydown', onKeyDown, evtOpts);
-  canvas.addEventListener('webglcontextlost', handleContextLost, evtOpts);
-  canvas.addEventListener('webglcontextrestored', handleContextRestored, evtOpts);
-
-  const resizeObs = new ResizeObserver(() => handleResize());
-  resizeObs.observe(host);
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObs = new ResizeObserver(() => {
+      if (destroyed) return;
+      const w = host.clientWidth;
+      const h = host.clientHeight;
+      if (w === viewWidth && h === viewHeight && !pendingResize) return;
+      if (resizeDebounceTimer) clearTimeout(resizeDebounceTimer);
+      resizeDebounceTimer = setTimeout(() => {
+        resizeDebounceTimer = 0;
+        handleResize(true);
+      }, RESIZE_DEBOUNCE_MS);
+      resizeDebounceTimer.unref?.();
+    });
+    resizeObs.observe(host);
+  }
 
   function setCamera(mode, animate = false) {
     if (!['top', 'axon'].includes(mode) || destroyed) return;
     const prevMode = cameraMode;
     cameraMode = mode;
-    canvas.style.cursor = mode === 'axon' ? 'grab' : 'pointer';
+    if (canvas?.style) {
+      canvas.style.cursor = mode === 'axon' ? 'grab' : 'pointer';
+    }
 
     const targetSpherical = new Spherical();
     if (mode === 'top') {
@@ -1092,6 +1593,9 @@ export async function createFloorplanViewer({
       spherical.copy(targetSpherical);
     }
     syncCameraTransform(animate && motionEnabled && active && !paused);
+    if (prevMode !== mode) {
+      scheduleDebouncedSnap();
+    }
     requestRender();
   }
 
@@ -1099,6 +1603,7 @@ export async function createFloorplanViewer({
     if (destroyed) return;
     const normalized = mode === 'solid' ? 'full' : mode;
     if (!['smart', 'full', 'transparent'].includes(normalized)) return;
+    const prevWallMode = wallMode;
     wallMode = normalized;
     const transparent = normalized === 'transparent';
     const targetOpacity = Math.max(0.2, Math.min(0.9, wallStyle?.opacity ?? 0.52));
@@ -1109,6 +1614,9 @@ export async function createFloorplanViewer({
       mat.needsUpdate = true;
     }
     updateFacadeTargets(true);
+    if (prevWallMode !== wallMode) {
+      scheduleDebouncedSnap();
+    }
     requestRender();
   }
 
@@ -1118,7 +1626,28 @@ export async function createFloorplanViewer({
       uWallCapColor.value.set(themeSpec.wallCapHex);
     }
     if (Number.isFinite(themeSpec.exposure)) {
-      renderer.toneMappingExposure = themeSpec.exposure;
+      currentExposure = themeSpec.exposure;
+      if (renderer) {
+        renderer.toneMappingExposure = currentExposure;
+      }
+      if (!themeSpec.bgHex) {
+        snapBgColor = currentExposure < 0.96 ? '#141821' : '#efe7db';
+      }
+    }
+    if (themeSpec.bgHex) {
+      snapBgColor = themeSpec.bgHex;
+    }
+    scheduleDebouncedSnap();
+    requestRender();
+  }
+
+  function setAcAirflow(nextEnabled) {
+    if (destroyed) return;
+    const target = Boolean(nextEnabled);
+    if (airflowEnabled === target) return;
+    airflowEnabled = target;
+    if (airflowCtrl) {
+      airflowCtrl.sync(latestStates, currentBindings, airflowEnabled);
     }
     requestRender();
   }
@@ -1138,11 +1667,6 @@ export async function createFloorplanViewer({
     updateStates(latestStates, latestCoverOverrides, latestWeatherId, customTimeMs);
   }
 
-  /**
-   * Keep-alive 3-Tab lifecycle switch:
-   * - setActive(false): stops rAF immediately, settles in-flight transitions, prevents 0x0 NaN camera matrices.
-   * - setActive(true): recalibrates size and synchronously renders a fresh frame with zero flicker & zero network re-fetch.
-   */
   function setActive(nextActive) {
     const target = Boolean(nextActive);
     if (active === target) {
@@ -1154,9 +1678,10 @@ export async function createFloorplanViewer({
     }
     active = target;
     if (!active) {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
+      cancelPendingRaf();
+      if (resizeDebounceTimer) {
+        clearTimeout(resizeDebounceTimer);
+        resizeDebounceTimer = 0;
       }
       if (cameraTween) {
         spherical.theta = cameraTween.toTheta;
@@ -1174,10 +1699,7 @@ export async function createFloorplanViewer({
         applyInstantLightStates(finalStates);
       }
     } else if (!destroyed && !paused && !contextLost) {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
+      cancelPendingRaf();
       handleResize(false);
       renderFrame(performance.now());
     }
@@ -1188,19 +1710,17 @@ export async function createFloorplanViewer({
     if (paused === target) return;
     paused = target;
     if (paused) {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    } else if (active) {
+      cancelPendingRaf();
+    } else if (active && !contextLost) {
       handleResize(false);
       renderFrame(performance.now());
     }
   }
 
   function simulateContextLoss() {
-    const gl = renderer.getContext();
-    const ext = gl?.getExtension('WEBGL_lose_context');
+    if (!renderer) return null;
+    const gl = renderer.getContext?.();
+    const ext = gl?.getExtension?.('WEBGL_lose_context');
     if (!ext) return null;
     ext.loseContext();
     return {
@@ -1209,7 +1729,23 @@ export async function createFloorplanViewer({
   }
 
   function debug() {
+    const renderInfo = renderer?.info?.render;
+    const memInfo = renderer?.info?.memory;
+    const programs = renderer?.info?.programs;
     return {
+      // v2.0 performance & diagnostic contract fields
+      drawCalls: renderInfo?.calls ?? 0,
+      triangles: renderInfo?.triangles ?? 0,
+      gpuGeometries: memInfo?.geometries ?? 0,
+      gpuTextures: memInfo?.textures ?? 0,
+      gpuPrograms: Array.isArray(programs) ? programs.length : 0,
+      mobile: isMobile,
+      merged: mergeStats,
+      airflowActive: Boolean(airflowCtrl?.isActive()),
+      fieldResolution: fieldInfo?.resolution ?? 0,
+      fieldCached: Boolean(fieldInfo?.cached),
+      contextRebuilds: contextRebuildCount,
+      // v1.x backward-compatible diagnostic fields
       degraded: degradedMode,
       active,
       paused,
@@ -1225,12 +1761,14 @@ export async function createFloorplanViewer({
         top: Number(uFacadeTop.value[i].toFixed(3)),
         targetTop: Number(facadeTargetTops[i].toFixed(3))
       })),
-      camera: camera.position.toArray(),
+      camera: orthoCam.position.toArray(),
       target: modelCenter.toArray(),
       zoom: zoomScale,
-      triangles: renderer.info.render.triangles,
-      drawCalls: renderer.info.render.calls,
-      view: { width: viewWidth, height: viewHeight, dpr: renderer.getPixelRatio() },
+      view: {
+        width: viewWidth,
+        height: viewHeight,
+        dpr: renderer?.getPixelRatio?.() ?? 1
+      },
       sun: skyCtrl?.report(),
       rooms: metadata?.rooms?.length || 0,
       windows: metadata?.windows?.length || 0,
@@ -1252,35 +1790,59 @@ export async function createFloorplanViewer({
     destroyed = true;
     pointers.clear();
     abortCtrl.abort();
-    resizeObs.disconnect();
-    if (rafId) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
+    resizeObs?.disconnect?.();
+    resizeObs = null;
+
+    if (resizeDebounceTimer) {
+      clearTimeout(resizeDebounceTimer);
+      resizeDebounceTimer = 0;
     }
+    if (snapDebounceTimer) {
+      clearTimeout(snapDebounceTimer);
+      snapDebounceTimer = 0;
+    }
+    clearContextHealPending();
+    cancelPendingRaf();
+
+    airflowCtrl?.dispose();
+    airflowCtrl = null;
     curtainsCtrl?.dispose();
+    curtainsCtrl = null;
     fieldInfo?.texture?.dispose();
     roomField?.dispose();
     microTexture?.dispose();
     microTexture = null;
-    if (modelRoot) disposeObject3D(modelRoot);
-    canvas.remove();
-    renderer.renderLists?.dispose?.();
-    renderer.dispose();
+
+    if (modelRoot) {
+      disposeObject3D(modelRoot);
+      modelRoot = null;
+    }
+
+    if (snapCanvas) {
+      try {
+        snapCanvas.width = 1;
+        snapCanvas.height = 1;
+      } catch {
+        // Ignore
+      }
+      snapCanvas = null;
+    }
+
+    releaseCurrentRenderer();
   }
 
-  // Initial sizing, state sync, and synchronous first frame render for < 3s instant paint
+  // Initial sizing, state sync, and synchronous first frame render (plus synchronous 390px onSnap!)
   handleResize(false);
   setCamera(cameraMode, false);
   setWalls('smart');
-  updateStates(initialStates, latestCoverOverrides, latestWeatherId, customTimeMs);
-  if (rafId) {
-    cancelAnimationFrame(rafId);
-    rafId = 0;
-  }
+  updateStates(effectiveInitialStates, latestCoverOverrides, latestWeatherId, customTimeMs);
+  cancelPendingRaf();
   renderFrame(performance.now());
 
   return {
-    canvas,
+    get canvas() {
+      return canvas;
+    },
     metadata,
     isDegraded: () => degradedMode,
     updateStates,
@@ -1290,6 +1852,8 @@ export async function createFloorplanViewer({
     setWalls,
     getWallMode: () => wallMode,
     setThemeVisuals,
+    setAcAirflow,
+    getAcAirflow: () => airflowEnabled,
     zoomBy,
     resetZoom,
     setActive,
@@ -1315,14 +1879,16 @@ function parseBindingSpec(raw) {
   }
   return { entity: null, fallback: null, name: null };
 }
+
 function normalizeBindings(raw = {}) {
   return {
     lights: { ...(raw?.lights || {}) },
     switches: { ...(raw?.switches || {}) },
     curtains: { ...(raw?.curtains || {}) },
     climates: { ...(raw?.climates || {}) },
+    fans: { ...(raw?.fans || {}) },
     sensors: { ...(raw?.sensors || {}) },
-    weather: raw?.weather || null
+    weather: raw?.weather || raw?.weather_entity || null
   };
 }
 
@@ -1350,14 +1916,31 @@ function resolvePointRoomIndex(pos, rooms = []) {
   return idx >= 0 ? idx + 1 : 0;
 }
 
+const MATERIAL_TEXTURE_SLOTS = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'aoMap',
+  'emissiveMap',
+  'alphaMap',
+  'bumpMap',
+  'lightMap',
+  'displacementMap',
+  'envMap'
+];
+
 function disposeObject3D(root) {
+  if (!root || typeof root.traverse !== 'function') return;
   root.traverse((obj) => {
     if (obj.isMesh) {
-      obj.geometry?.dispose();
+      obj.geometry?.dispose?.();
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
         if (!m) continue;
-        m.map?.dispose?.();
+        for (const slot of MATERIAL_TEXTURE_SLOTS) {
+          m[slot]?.dispose?.();
+        }
         m.dispose?.();
       }
     }
