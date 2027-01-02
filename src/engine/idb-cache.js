@@ -212,7 +212,6 @@ function withTimeout(promiseFactory, timeoutMs, fallbackValue) {
     const timer = setTimeout(() => {
       finish(fallbackValue);
     }, timeoutMs);
-    timer.unref?.();
 
     try {
       Promise.resolve(promiseFactory()).then(finish, () => finish(fallbackValue));
