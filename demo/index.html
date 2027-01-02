@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f5ece0'/%3E%3Cpath d='M7 16L16 8l9 8v9H7z' fill='%23c47d3e'/%3E%3C/svg%3E" />
-    <title>HA 3D Floorplan v1.1 · 六套户型 × 六套主题交互样板间</title>
+    <title>HA 3D Floorplan v2.0 · 六套样板间与豆包 3D 建房工作台</title>
     <style>
       :root {
         --page-bg: linear-gradient(180deg, #f7f2e9 0%, #ebe2d4 100%);
@@ -152,6 +152,36 @@
         accent-color: var(--accent);
         cursor: pointer;
       }
+      .studio-entry-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border: 1px solid rgba(194, 125, 56, 0.42);
+        background: linear-gradient(135deg, #c97f35 0%, #ad6522 100%);
+        color: #fffdf9;
+        padding: 6px 13px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        cursor: pointer;
+        white-space: nowrap;
+        box-shadow: 0 2px 10px rgba(173, 101, 34, 0.25);
+        transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+      }
+      .studio-entry-btn:hover {
+        filter: brightness(1.05);
+        transform: translateY(-0.5px);
+        box-shadow: 0 4px 14px rgba(173, 101, 34, 0.32);
+      }
+      body[data-page-dark="true"] .studio-entry-btn {
+        background: linear-gradient(135deg, #dfb364 0%, #c4923e 100%);
+        color: #151b26;
+        border-color: rgba(223, 179, 100, 0.55);
+      }
+      [hidden] {
+        display: none !important;
+      }
       @media (max-width: 767px) {
         .page-container {
           padding: 8px 8px 76px;
@@ -169,9 +199,17 @@
     </style>
   </head>
   <body>
-    <div class="page-container">
+    <div id="showcase-shell" class="page-container">
       <header class="demo-console" data-testid="demo-console" aria-label="样板间演示控制台">
         <div class="console-group">
+          <button
+            type="button"
+            class="studio-entry-btn"
+            data-testid="open-studio-btn"
+            title="零命令行：用免费网页/手机版豆包 5 分钟生成自家 3D 户型并挂进 Home Assistant"
+          >
+            豆包 3D 建房工作台
+          </button>
           <span class="console-tag">6套户型</span>
           <div class="seg-group">
             <button type="button" class="seg-btn" data-preset="sunny3br" aria-pressed="true">
@@ -265,6 +303,8 @@
         <ha-3d-home-card id="demo-card"></ha-3d-home-card>
       </main>
     </div>
+
+    <div id="studio-shell" data-testid="studio-shell" hidden></div>
 
     <script type="module" src="./main.js"></script>
   </body>
