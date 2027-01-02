@@ -207,16 +207,14 @@ export async function createFloorplanViewer({
 
   const abortCtrl = new AbortController();
   const localSignal = abortCtrl.signal;
+  let handleExternalAbort = null;
   if (signal) {
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    signal.addEventListener(
-      'abort',
-      () => {
-        abortCtrl.abort();
-        destroy();
-      },
-      { once: true }
-    );
+    handleExternalAbort = () => {
+      abortCtrl.abort();
+      destroy();
+    };
+    signal.addEventListener('abort', handleExternalAbort, { once: true });
   }
 
   const isMobile = detectMobileViewport(mobile, host);
@@ -302,6 +300,19 @@ export async function createFloorplanViewer({
   // --- Phase 1: Model Fetch / Bytes Parse & Metadata Extraction (ZERO WebGL context allocated yet!) ---
   const inlineBytes = modelBytes ?? modelBuffer ?? null;
   let rawGlbBytes = null;
+  let loadedFromCache = false;
+  const modelStoreKey = cacheKey || modelUrl || null;
+
+  async function fetchFreshModelBytes() {
+    const resp = await fetch(modelUrl, { signal: localSignal });
+    throwIfAborted();
+    if (!resp.ok) {
+      throw new Error(`模型加载失败 (HTTP ${resp.status})`);
+    }
+    const bytes = await resp.arrayBuffer();
+    throwIfAborted();
+    return bytes;
+  }
 
   try {
     throwIfAborted();
@@ -312,23 +323,17 @@ export async function createFloorplanViewer({
         throw new Error('内联 3D 模型字节 (modelBytes) 无效或为空');
       }
     } else if (modelUrl) {
-      const modelStoreKey = cacheKey || modelUrl;
-      if (cache && cacheKey) {
+      if (cache && cacheKey && modelStoreKey) {
         const cachedModel = await cache.get(IDB_STORES.MODELS, modelStoreKey);
         throwIfAborted();
         if (cachedModel instanceof ArrayBuffer || ArrayBuffer.isView(cachedModel)) {
           rawGlbBytes = toArrayBuffer(cachedModel);
+          loadedFromCache = Boolean(rawGlbBytes);
         }
       }
       if (!rawGlbBytes) {
-        const resp = await fetch(modelUrl, { signal: localSignal });
-        throwIfAborted();
-        if (!resp.ok) {
-          throw new Error(`模型加载失败 (HTTP ${resp.status})`);
-        }
-        rawGlbBytes = await resp.arrayBuffer();
-        throwIfAborted();
-        if (cache && cacheKey && isValidGlbBuffer(rawGlbBytes)) {
+        rawGlbBytes = await fetchFreshModelBytes();
+        if (cache && cacheKey && modelStoreKey && isValidGlbBuffer(rawGlbBytes)) {
           cache.set(IDB_STORES.MODELS, modelStoreKey, rawGlbBytes).catch(() => {});
         }
       }
@@ -343,7 +348,24 @@ export async function createFloorplanViewer({
     });
 
     const loader = new GLTFLoader(manager);
-    const gltf = await loader.parseAsync(rawGlbBytes, '');
+    let gltf;
+    try {
+      gltf = await loader.parseAsync(rawGlbBytes, '');
+    } catch (parseErr) {
+      if (loadedFromCache && modelUrl) {
+        // Evict corrupted cached model and retry once from network before falling back
+        if (cache && modelStoreKey) {
+          await cache.del(IDB_STORES.MODELS, modelStoreKey).catch(() => {});
+        }
+        rawGlbBytes = await fetchFreshModelBytes();
+        gltf = await loader.parseAsync(rawGlbBytes, '');
+        if (cache && cacheKey && modelStoreKey && isValidGlbBuffer(rawGlbBytes)) {
+          cache.set(IDB_STORES.MODELS, modelStoreKey, rawGlbBytes).catch(() => {});
+        }
+      } else {
+        throw parseErr;
+      }
+    }
     if (destroyed || localSignal.aborted) {
       disposeObject3D(gltf.scene);
       throw new DOMException('Aborted', 'AbortError');
@@ -1789,6 +1811,10 @@ export async function createFloorplanViewer({
     if (destroyed) return;
     destroyed = true;
     pointers.clear();
+    if (signal && handleExternalAbort) {
+      signal.removeEventListener?.('abort', handleExternalAbort);
+      handleExternalAbort = null;
+    }
     abortCtrl.abort();
     resizeObs?.disconnect?.();
     resizeObs = null;

@@ -48,10 +48,11 @@ export function renderHeaderPills({
 
   const pills = [];
 
-  // 1. Clickable Active Lights Pill (shown when >= 1 light/switch circuit is bound)
+  // 1. Clickable Active Lights Pill (shown when >= 1 lighting circuit is bound;
+  //    generic `bindings.switches` sockets are excluded unless explicitly tagged `is_light: true`)
   const lightSpecs = [
     ...Object.values(bindings.lights || {}),
-    ...Object.values(bindings.switches || {})
+    ...Object.values(bindings.switches || {}).filter((raw) => parseDeviceBinding(raw).isLight)
   ].filter(Boolean);
   const seenPrimaryKeys = new Set();
   let totalCircuits = 0;

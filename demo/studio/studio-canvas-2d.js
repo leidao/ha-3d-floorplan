@@ -11,12 +11,68 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const snap01 = (v) => Math.round(Number(v) * 10) / 10;
 const snap005 = (v) => Math.round(Number(v) * 20) / 20;
 
-function sanitizeSvgMarkup(rawSvg) {
-  return String(rawSvg || '')
+const ALLOWED_SVG_TAGS = new Set([
+  'svg', 'g', 'defs', 'clipPath', 'pattern', 'linearGradient', 'radialGradient', 'stop',
+  'rect', 'polygon', 'polyline', 'path', 'line', 'circle', 'ellipse',
+  'text', 'tspan', 'title', 'desc', 'image'
+]);
+
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+function isSafeSvgHref(value) {
+  const trimmed = String(value || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('#')) return true;
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) return true;
+  if (/^(?:\/\/|\\\\)/.test(trimmed)) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return false;
+  return true;
+}
+
+function cloneSafeSvgNode(srcNode) {
+  if (!srcNode) return null;
+  if (srcNode.nodeType === 3) {
+    return document.createTextNode(srcNode.nodeValue || '');
+  }
+  if (srcNode.nodeType !== 1) return null;
+
+  const tag = srcNode.localName || srcNode.tagName;
+  if (!ALLOWED_SVG_TAGS.has(tag)) return null;
+
+  const dst = document.createElementNS(SVG_NS, tag);
+  for (const attr of Array.from(srcNode.attributes || [])) {
+    const name = attr.name;
+    const lower = name.toLowerCase();
+    const val = attr.value;
+    if (lower.startsWith('on') || lower === 'srcdoc') continue;
+    if (lower === 'href' || lower === 'xlink:href') {
+      if (!isSafeSvgHref(val)) continue;
+      dst.setAttribute('href', val);
+      continue;
+    }
+    if (lower === 'style' && /(?:javascript:|expression\s*\(|url\s*\(\s*['"]?\s*(?:https?:|\/\/|javascript:))/i.test(val)) {
+      continue;
+    }
+    dst.setAttribute(name, val);
+  }
+
+  for (const child of Array.from(srcNode.childNodes || [])) {
+    const clonedChild = cloneSafeSvgNode(child);
+    if (clonedChild) dst.appendChild(clonedChild);
+  }
+  return dst;
+}
+
+function parseSafeSvgElement(rawSvg) {
+  const cleaned = String(rawSvg || '')
     .replace(/^\uFEFF?\s*<\?xml[^>]*\?>\s*/i, '')
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .trim();
+  if (!cleaned || typeof DOMParser === 'undefined') return null;
+  const doc = new DOMParser().parseFromString(cleaned, 'image/svg+xml');
+  if (!doc || doc.querySelector('parsererror')) return null;
+  const root = doc.documentElement;
+  if (!root || (root.localName || root.tagName) !== 'svg') return null;
+  return cloneSafeSvgNode(root);
 }
 
 function parseSvgElementBounds(el) {
@@ -363,9 +419,15 @@ export function createStudioCanvas2D({ host, onCommitPatch, onSelectionChange })
       abortActiveDrag();
       currentFloorplan = floorplan;
       currentNormalized = normalized;
-      host.innerHTML = sanitizeSvgMarkup(svgMarkup);
-      svgEl = host.querySelector('svg');
-      if (!svgEl) return;
+      const safeSvg = parseSafeSvgElement(svgMarkup);
+      if (safeSvg) {
+        host.replaceChildren(safeSvg);
+        svgEl = safeSvg;
+      } else {
+        host.replaceChildren();
+        svgEl = null;
+        return;
+      }
       svgEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
       calibrateTransform();
       overlayGroup = svgNode('g', { 'data-studio-overlay': 'true' });

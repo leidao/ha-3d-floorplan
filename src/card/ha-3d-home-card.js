@@ -156,6 +156,7 @@ export class Ha3dHomeCard extends BaseHtmlElement {
     this._themeOverride = null;
 
     this._modelSource = { mode: 'empty', cacheKey: '', signature: '' };
+    this._lastCompiledModelCacheKey = null;
     this._latestProjectedRooms = [];
     this._latestSnapshotUrl = '';
     this._webglContextLost = false;
@@ -363,6 +364,7 @@ export class Ha3dHomeCard extends BaseHtmlElement {
       }
     } else {
       this._viewer.setBindings?.(this._config.bindings);
+      this._viewer.setAcAirflow?.(this._config.ac_airflow);
       this._viewer.setActive?.(this._activeTab === 'overview');
       this._renderAllUi(true);
     }
@@ -481,6 +483,7 @@ export class Ha3dHomeCard extends BaseHtmlElement {
       switches: b.switches && typeof b.switches === 'object' ? { ...b.switches } : {},
       curtains: b.curtains && typeof b.curtains === 'object' ? { ...b.curtains } : {},
       climates: b.climates && typeof b.climates === 'object' ? { ...b.climates } : {},
+      fans: b.fans && typeof b.fans === 'object' ? { ...b.fans } : {},
       sensors: b.sensors && typeof b.sensors === 'object' ? { ...b.sensors } : {},
       room_sensors: b.room_sensors && typeof b.room_sensors === 'object' ? { ...b.room_sensors } : {},
       scenes: b.scenes || null,
@@ -915,7 +918,8 @@ export class Ha3dHomeCard extends BaseHtmlElement {
       const compiled = await loadOrCompileInlineGlb({
         source,
         idbCache: cache,
-        coreLoader: this._coreLoader
+        coreLoader: this._coreLoader,
+        previousCacheKey: this._lastCompiledModelCacheKey
       });
       if (token !== this._viewerLoadToken) return;
 
@@ -929,6 +933,7 @@ export class Ha3dHomeCard extends BaseHtmlElement {
         return;
       }
 
+      this._lastCompiledModelCacheKey = compiled.cacheKey;
       modelBuffer = compiled.modelBuffer;
       modelBytes = compiled.modelBytes;
       compiledMetadata = compiled.metadata || null;
@@ -945,8 +950,9 @@ export class Ha3dHomeCard extends BaseHtmlElement {
     }
 
     let firstFrameHandled = false;
+    let receivedViewerSnap = false;
     const isMobile =
-      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth <= 767;
+      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth <= 849;
 
     try {
       const viewer = await this._viewerFactory({
@@ -955,6 +961,7 @@ export class Ha3dHomeCard extends BaseHtmlElement {
         modelBuffer,
         modelBytes,
         cacheKey: source.cacheKey,
+        idbCache: cache,
         sidecarMetadata: this._config.sidecar_metadata || compiledMetadata,
         hass: this._hass,
         hassConfig: this._hass?.config || null,
@@ -967,13 +974,13 @@ export class Ha3dHomeCard extends BaseHtmlElement {
         lowPower: this._config.low_power,
         acAirflow: this._config.ac_airflow,
         motionEnabled: this._config.motion_enabled,
-        snapshotCache: cache,
         wallStyle: { capColor: themeDef.wallCapHex, opacity: 0.56 },
         onSnap: (snapPayload) => {
           if (token !== this._viewerLoadToken) return;
           const url =
             typeof snapPayload === 'string' ? snapPayload : snapPayload?.dataUrl || '';
           if (url.startsWith('data:image/')) {
+            receivedViewerSnap = true;
             this._latestSnapshotUrl = url;
             saveStageSnapshot(cache, source.cacheKey, Boolean(this._resolveEffectiveTheme().dark), url);
           }
@@ -987,7 +994,9 @@ export class Ha3dHomeCard extends BaseHtmlElement {
           if (!firstFrameHandled) {
             firstFrameHandled = true;
             this._fadeOutSnapshotOverlay();
-            this._captureCanvasSnapshotIfPossible(canvas, cache, source.cacheKey);
+            if (!receivedViewerSnap && !this._latestSnapshotUrl) {
+              this._captureCanvasSnapshotIfPossible(canvas, cache, source.cacheKey);
+            }
           }
         },
         onRoomTap: (room) => {
@@ -1434,23 +1443,39 @@ export class Ha3dHomeCard extends BaseHtmlElement {
   _previewSceneTargets(sceneId) {
     const mappedSceneId = resolveMappedSceneEntity(this._config?.bindings?.scenes, sceneId);
     const { items } = this._collectGroupedDevices();
+    const isLightTarget = (it) =>
+      it.kind === 'light' || (it.kind === 'switch' && it.isLightSwitch === true);
+
     let candidates = [];
-    if (sceneId === 'lights_on' || sceneId === 'lights_off' || sceneId === 'home') {
-      candidates = items.filter((it) => it.kind === 'light' || it.kind === 'switch');
+    let protectedSkipped = 0;
+    if (sceneId === 'lights_on' || sceneId === 'home') {
+      candidates = items.filter(isLightTarget);
       if (sceneId === 'home') {
         const livingLights = candidates.filter((it) => /living|dining|entry/.test(it.roomId));
         if (livingLights.length > 0) candidates = livingLights;
       }
+    } else if (sceneId === 'lights_off') {
+      const allLighting = items.filter(isLightTarget);
+      candidates = allLighting.filter((it) => !it.excludeAllOff);
+      protectedSkipped = allLighting.length - candidates.length;
     } else if (sceneId === 'ac_off') {
       candidates = items.filter((it) => it.kind === 'climate');
     } else if (sceneId === 'away') {
-      candidates = items.filter(
+      const awayPool = items.filter(
         (it) => it.kind === 'light' || it.kind === 'switch' || it.kind === 'climate'
       );
+      candidates = awayPool.filter((it) => it.kind === 'climate' || !it.excludeAllOff);
+      protectedSkipped = awayPool.length - candidates.length;
     }
     const online = candidates.filter((it) => !it.isOffline);
     const offlineSkipped = candidates.length - online.length;
-    return { online, onlineCount: online.length, offlineSkipped, mappedSceneId };
+    return {
+      online,
+      onlineCount: online.length,
+      offlineSkipped,
+      protectedSkipped,
+      mappedSceneId
+    };
   }
 
   _executePragmaticScene(sceneId) {
@@ -1502,10 +1527,11 @@ export class Ha3dHomeCard extends BaseHtmlElement {
             'set_hvac_mode',
             { hvac_mode: 'off' }
           );
+          changedCount++;
         } else if (!item.excludeAllOff) {
           this._applyOptimisticAndCall(targetId, { state: 'off' }, domain, 'turn_off', {});
+          changedCount++;
         }
-        changedCount++;
       }
     }
 

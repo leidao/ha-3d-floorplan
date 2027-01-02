@@ -379,8 +379,10 @@ export function deriveLightColorTempPresets(stateObj) {
 }
 
 /**
- * Filter currently lit light/switch items for "一键全关", respecting `exclude_all_off` whitelist
+ * Filter currently lit lighting items for "一键全关", respecting `exclude_all_off` whitelist
  * (both per-binding `{ exclude_all_off: true }` and global `bindings.exclude_all_off: [...]`).
+ * Strictly targets `kind === 'light'` by default (plus switches explicitly marked `is_light: true`)
+ * so generic smart plugs / routers / aquariums bound under `bindings.switches` are never cut off.
  */
 export function filterAllOffLightTargets(items = [], globalExcludeIds = []) {
   const excludeSet = new Set(
@@ -394,7 +396,9 @@ export function filterAllOffLightTargets(items = [], globalExcludeIds = []) {
   const protectedItems = [];
 
   for (const item of items) {
-    if (!item || (item.kind !== 'light' && item.kind !== 'switch')) continue;
+    if (!item) continue;
+    const isLighting = item.kind === 'light' || (item.kind === 'switch' && item.isLightSwitch === true);
+    if (!isLighting) continue;
     if (item.isOffline || item.stateObj?.state !== 'on') continue;
     litItems.push(item);
 
@@ -672,6 +676,7 @@ export function collectEntityCatalog({ bindings = {}, states = {}, metadata = nu
       usingFallback: false,
       isOffline: !st || st.state === 'unavailable' || st.state === 'unknown',
       excludeAllOff: spec.excludeAllOff || globalExcludeSet.has(entityId),
+      isLightSwitch: Boolean(spec.isLight),
       quickActions: normalizeQuickActions(spec.quickActions, entityId),
       roomId,
       roomName: roomNameById.get(roomId) || '其他空间',
@@ -770,6 +775,7 @@ export function collectWatchedEntityIds(bindings = {}) {
     bindings.lights,
     bindings.switches,
     bindings.climates,
+    bindings.fans,
     bindings.curtains,
     bindings.sensors
   ]) {

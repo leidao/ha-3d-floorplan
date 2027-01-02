@@ -32,6 +32,8 @@ const VALID_STORE_SET = new Set(ALL_STORES);
 
 export const MAX_IDB_CACHE_BYTES = 25 * 1024 * 1024;
 export const GLB_MAGIC_LE = 0x46546c67; // 'glTF' in little-endian uint32
+export const GLB_VERSION_2 = 2;
+export const GLB_CHUNK_TYPE_JSON_LE = 0x4e4f534a; // 'JSON' in little-endian uint32
 export const GLB_MIN_VALID_BYTES = 10000;
 const MAX_STRING_BYTES = 4 * 1024 * 1024;
 const DEFAULT_READ_TIMEOUT_MS = 600;
@@ -167,21 +169,34 @@ function cloneSanitizedValue(val) {
 }
 
 /**
- * Verify that a binary glTF 2.0 buffer has > 10000 bytes and starts with little-endian 'glTF' (0x46546c67).
+ * Verify that a binary glTF 2.0 buffer has > minBytes, magic 'glTF', version 2,
+ * declared total length matching actual byteLength, and a valid leading JSON chunk.
  */
 export function isValidGlbBuffer(buf, minBytes = GLB_MIN_VALID_BYTES) {
   if (!buf) return false;
   let view;
+  let byteLength = 0;
   if (buf instanceof ArrayBuffer) {
-    if (buf.byteLength <= minBytes || buf.byteLength < 12) return false;
+    byteLength = buf.byteLength;
+    if (byteLength <= minBytes || byteLength < 20) return false;
     view = new DataView(buf);
   } else if (buf instanceof Uint8Array) {
-    if (buf.byteLength <= minBytes || buf.byteLength < 12) return false;
+    byteLength = buf.byteLength;
+    if (byteLength <= minBytes || byteLength < 20) return false;
     view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   } else {
     return false;
   }
-  return view.getUint32(0, true) === GLB_MAGIC_LE;
+  if (view.getUint32(0, true) !== GLB_MAGIC_LE) return false;
+  if (view.getUint32(4, true) !== GLB_VERSION_2) return false;
+  const declaredLength = view.getUint32(8, true);
+  if (declaredLength !== byteLength) return false;
+  const jsonChunkLen = view.getUint32(12, true);
+  const jsonChunkType = view.getUint32(16, true);
+  if (jsonChunkType !== GLB_CHUNK_TYPE_JSON_LE || jsonChunkLen === 0 || 20 + jsonChunkLen > byteLength) {
+    return false;
+  }
+  return true;
 }
 
 function withTimeout(promiseFactory, timeoutMs, fallbackValue) {

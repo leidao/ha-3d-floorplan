@@ -109,6 +109,9 @@ function sanitizeImageHref(rawHref) {
   if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return trimmed;
   }
+  if (/^(?:\/\/|\\\\)/.test(trimmed)) {
+    return null;
+  }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
     return null;
   }

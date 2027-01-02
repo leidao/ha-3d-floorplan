@@ -169,11 +169,23 @@ function createMemoryIdbFactory({ hangReads = false, hangWrites = false } = {}) 
   };
 }
 
-function makeSyntheticGlbBuffer(byteLength, magic = GLB_MAGIC_LE) {
+function makeSyntheticGlbBuffer(
+  byteLength,
+  {
+    magic = GLB_MAGIC_LE,
+    version = 2,
+    declaredLength = byteLength,
+    jsonChunkLen = Math.max(8, byteLength - 20),
+    jsonChunkType = 0x4e4f534a
+  } = {}
+) {
   const buf = new ArrayBuffer(byteLength);
-  if (byteLength >= 4) {
-    new DataView(buf).setUint32(0, magic, true);
-  }
+  const view = new DataView(buf);
+  if (byteLength >= 4) view.setUint32(0, magic, true);
+  if (byteLength >= 8) view.setUint32(4, version, true);
+  if (byteLength >= 12) view.setUint32(8, declaredLength, true);
+  if (byteLength >= 16) view.setUint32(12, jsonChunkLen, true);
+  if (byteLength >= 20) view.setUint32(16, jsonChunkType, true);
   return buf;
 }
 
@@ -189,7 +201,7 @@ test('idb-cache: safe no-IDB degradation, strict no-Blob guard, GLB magic & size
   const memIdb = createMemoryIdbFactory();
   const cache = createIdbCache('ha_3d_floorplan_v2_test', {
     indexedDB: memIdb,
-    maxBytes: 40000
+    maxBytes: 64000
   });
 
   // Trigger DB creation & verify all 4 stores exist
@@ -235,26 +247,35 @@ test('idb-cache: safe no-IDB degradation, strict no-Blob guard, GLB magic & size
     sealed: true
   });
 
-  // 4. GLB magic ('glTF' === 0x46546c67) & byteLength > 10000 validation + auto-delete self-healing
-  const validGlb = makeSyntheticGlbBuffer(12048, GLB_MAGIC_LE);
-  const tinyGlb = makeSyntheticGlbBuffer(8192, GLB_MAGIC_LE); // <= 10000 bytes -> invalid!
-  const corruptMagicGlb = makeSyntheticGlbBuffer(14000, 0xdeadbeef); // wrong magic -> invalid!
+  // 4. GLB magic ('glTF' === 0x46546c67), version 2, declared length & JSON chunk validation + auto-delete
+  const validGlb = makeSyntheticGlbBuffer(12048);
+  const tinyGlb = makeSyntheticGlbBuffer(8192); // <= 10000 bytes -> invalid!
+  const corruptMagicGlb = makeSyntheticGlbBuffer(14000, { magic: 0xdeadbeef }); // wrong magic -> invalid!
+  const wrongVersionGlb = makeSyntheticGlbBuffer(12048, { version: 1 }); // wrong glTF version -> invalid!
+  const truncatedGlb = makeSyntheticGlbBuffer(12048, { declaredLength: 24000 }); // truncated length -> invalid!
+  const badChunkGlb = makeSyntheticGlbBuffer(12048, { jsonChunkType: 0x004e4942 }); // non-JSON leading chunk -> invalid!
 
   assert.equal(isValidGlbBuffer(validGlb), true);
   assert.equal(isValidGlbBuffer(tinyGlb), false);
   assert.equal(isValidGlbBuffer(corruptMagicGlb), false);
+  assert.equal(isValidGlbBuffer(wrongVersionGlb), false);
+  assert.equal(isValidGlbBuffer(truncatedGlb), false);
+  assert.equal(isValidGlbBuffer(badChunkGlb), false);
 
   await cache.set(IDB_STORES.MODELS, 'valid.glb', validGlb);
   await cache.set(IDB_STORES.MODELS, 'tiny.glb', tinyGlb);
   await cache.set(IDB_STORES.MODELS, 'corrupt.glb', corruptMagicGlb);
+  await cache.set(IDB_STORES.MODELS, 'truncated.glb', truncatedGlb);
 
   assert.equal((await cache.get(IDB_STORES.MODELS, 'valid.glb'))?.byteLength, 12048);
   assert.equal(await cache.get(IDB_STORES.MODELS, 'tiny.glb'), null);
   assert.equal(await cache.get(IDB_STORES.MODELS, 'corrupt.glb'), null);
+  assert.equal(await cache.get(IDB_STORES.MODELS, 'truncated.glb'), null);
   // Verify corrupted keys were automatically deleted from underlying store
   const modelRecordsMap = dbRecord.stores.get(IDB_STORES.MODELS).records;
   assert.equal(modelRecordsMap.has('tiny.glb'), false);
   assert.equal(modelRecordsMap.has('corrupt.glb'), false);
+  assert.equal(modelRecordsMap.has('truncated.glb'), false);
   assert.equal(modelRecordsMap.has('valid.glb'), true);
 
   // 5. prunePrefix(store, prefix, keepKey) keeps keepKey and deletes stale siblings

@@ -48,8 +48,15 @@ function extractRowTsMs(row) {
   return NaN;
 }
 
-function buildRowIdentityKey(row, ts) {
-  const scope = row.statistic_id || row.entity_id || row.dayKey || '';
+function buildRowIdentityKey(row, ts, byDay = false) {
+  const scope = row.statistic_id || row.entity_id || '';
+  if (byDay) {
+    const dayKey =
+      typeof row.dayKey === 'string' && row.dayKey.trim()
+        ? row.dayKey.trim()
+        : formatLocalDayKey(new Date(ts));
+    return `day:${dayKey}:${scope}`;
+  }
   return `${ts}:${scope}`;
 }
 
@@ -57,10 +64,14 @@ function buildRowIdentityKey(row, ts) {
  * Losslessly stitch incremental window `incRows` (queried with e.g. a 10-minute overlap from `cutMs`)
  * onto `baseRows` without duplicating overlapping records or corrupting pre-`cutMs` sealed history.
  */
-export function mergeIncrementalWindow(baseRows = [], incRows = [], cutMs = undefined) {
+export function mergeIncrementalWindow(baseRows = [], incRows = [], cutMs = undefined, options = {}) {
   const safeBase = Array.isArray(baseRows) ? baseRows : [];
   const safeInc = Array.isArray(incRows) ? incRows : [];
   const hasCut = Number.isFinite(cutMs);
+  const byDay =
+    Boolean(options?.byDay) ||
+    safeBase.some((r) => Boolean(r && typeof r.dayKey === 'string' && r.dayKey.trim())) ||
+    safeInc.some((r) => Boolean(r && typeof r.dayKey === 'string' && r.dayKey.trim()));
 
   const mergedByKey = new Map();
   let hasBaseBeforeCut = false;
@@ -71,7 +82,7 @@ export function mergeIncrementalWindow(baseRows = [], incRows = [], cutMs = unde
     if (hasCut && ts < cutMs) {
       hasBaseBeforeCut = true;
     }
-    mergedByKey.set(buildRowIdentityKey(row, ts), { ts, row });
+    mergedByKey.set(buildRowIdentityKey(row, ts, byDay), { ts, row });
   }
 
   for (const row of safeInc) {
@@ -81,8 +92,8 @@ export function mergeIncrementalWindow(baseRows = [], incRows = [], cutMs = unde
     if (hasCut && hasBaseBeforeCut && ts < cutMs) {
       continue;
     }
-    // In the overlap/incremental window (>= cutMs), fresher incremental bucket wins on timestamp match
-    mergedByKey.set(buildRowIdentityKey(row, ts), { ts, row });
+    // In the overlap/incremental window (>= cutMs), fresher incremental bucket wins on key match
+    mergedByKey.set(buildRowIdentityKey(row, ts, byDay), { ts, row });
   }
 
   return [...mergedByKey.values()]
@@ -459,6 +470,58 @@ async function readSealedDaysFromIdb(statId, nowMs, cache) {
   return sealedRows;
 }
 
+function computeIncrementalDailyQueryWindow(prevRows, nowMs) {
+  const fullWindowStartMs = nowMs - 14 * 86400000;
+  if (!Array.isArray(prevRows) || prevRows.length === 0) {
+    return { queryStartMs: fullWindowStartMs, cutMs: undefined };
+  }
+
+  const coveredSealedDays = new Set();
+  for (const r of prevRows) {
+    const ts = extractRowTsMs(r);
+    if (!Number.isFinite(ts)) continue;
+    const d = new Date(ts);
+    const dayKey =
+      typeof r.dayKey === 'string' && r.dayKey.trim() ? r.dayKey.trim() : formatLocalDayKey(d);
+    const dayEndMs = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+    if (shouldSealDay(dayEndMs, nowMs)) {
+      coveredSealedDays.add(dayKey);
+    }
+  }
+
+  if (coveredSealedDays.size === 0) {
+    return { queryStartMs: fullWindowStartMs, cutMs: undefined };
+  }
+
+  // Walk the 14-day window from oldest to today to locate the earliest missing or unsealed natural day
+  const todayAnchor = new Date(nowMs);
+  const todayMidnightMs = new Date(
+    todayAnchor.getFullYear(),
+    todayAnchor.getMonth(),
+    todayAnchor.getDate(),
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+
+  let firstUnsealedDayStartMs = todayMidnightMs;
+  for (let daysAgo = 13; daysAgo >= 0; daysAgo--) {
+    const d = new Date(nowMs - daysAgo * 86400000);
+    const dayKey = formatLocalDayKey(d);
+    const dayStartMs = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+    const dayEndMs = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+    if (!shouldSealDay(dayEndMs, nowMs) || !coveredSealedDays.has(dayKey)) {
+      firstUnsealedDayStartMs = dayStartMs;
+      break;
+    }
+  }
+
+  const cutMs = firstUnsealedDayStartMs - INCREMENTAL_OVERLAP_MS;
+  const queryStartMs = Math.max(fullWindowStartMs, cutMs);
+  return { queryStartMs, cutMs };
+}
+
 function startRecorderFetchWithSealedCache({
   hass,
   statId,
@@ -469,48 +532,50 @@ function startRecorderFetchWithSealedCache({
 }) {
   const cache = getSharedIdbCache(idbCache);
   const inMemRows = Array.isArray(cacheState.rawRows) ? cacheState.rawRows : [];
+  const hasAsyncIdbStore =
+    Boolean(idbCache) || (typeof globalThis !== 'undefined' && Boolean(globalThis.indexedDB));
 
-  let queryStartMs = nowMs - 14 * 86400000;
-  let cutMs = undefined;
-  if (inMemRows.length >= 12 && Number.isFinite(cacheState.lastEndMs)) {
-    cutMs = cacheState.lastEndMs - INCREMENTAL_OVERLAP_MS;
-    queryStartMs = Math.max(queryStartMs, cutMs - 86400000);
+  const fetchAndStitch = (prevRows) => {
+    const { queryStartMs, cutMs } = computeIncrementalDailyQueryWindow(prevRows, nowMs);
+    return Promise.resolve(
+      hass.callWS({
+        type: 'recorder/statistics_during_period',
+        start_time: new Date(queryStartMs).toISOString(),
+        end_time: new Date(nowMs).toISOString(),
+        statistic_ids: [statId],
+        period: 'day',
+        types: ['change', 'state', 'sum']
+      })
+    ).then((wsRes) => {
+      const incRows = Array.isArray(wsRes?.[statId]) ? wsRes[statId] : [];
+      const stitchedRows =
+        prevRows.length > 0
+          ? mergeIncrementalWindow(prevRows, incRows, cutMs, { byDay: true })
+          : incRows;
+
+      cacheState.rawRows = stitchedRows;
+      cacheState.lastEndMs = nowMs;
+
+      // Persist newly sealed historical days asynchronously without blocking UI render
+      void persistSealedEnergyDays({
+        statId,
+        wsRows: stitchedRows,
+        defaultPeakRatio: baseTodayPeakRatio,
+        nowMs,
+        idbCache: cache
+      });
+
+      return parseRecorderDailyStatistics({ [statId]: stitchedRows }, statId, baseTodayPeakRatio, nowMs);
+    });
+  };
+
+  // When in-memory rows exist or no IndexedDB is available in this runtime, callWS synchronously on entry
+  if (inMemRows.length > 0 || !hasAsyncIdbStore) {
+    return fetchAndStitch(inMemRows);
   }
 
-  // Invoke `hass.callWS` synchronously on entry while loading sealed IndexedDB days in parallel
-  const wsPromise = Promise.resolve(
-    hass.callWS({
-      type: 'recorder/statistics_during_period',
-      start_time: new Date(queryStartMs).toISOString(),
-      end_time: new Date(nowMs).toISOString(),
-      statistic_ids: [statId],
-      period: 'day',
-      types: ['change', 'state', 'sum']
-    })
-  );
-
-  const sealedPromise =
-    inMemRows.length > 0 ? Promise.resolve(inMemRows) : readSealedDaysFromIdb(statId, nowMs, cache);
-
-  return Promise.all([wsPromise, sealedPromise]).then(([wsRes, prevRows]) => {
-    const incRows = Array.isArray(wsRes?.[statId]) ? wsRes[statId] : [];
-    const stitchedRows =
-      prevRows.length > 0 ? mergeIncrementalWindow(prevRows, incRows, cutMs) : incRows;
-
-    cacheState.rawRows = stitchedRows;
-    cacheState.lastEndMs = nowMs;
-
-    // Persist newly sealed historical days asynchronously without blocking UI render
-    void persistSealedEnergyDays({
-      statId,
-      wsRows: stitchedRows,
-      defaultPeakRatio: baseTodayPeakRatio,
-      nowMs,
-      idbCache: cache
-    });
-
-    return parseRecorderDailyStatistics({ [statId]: stitchedRows }, statId, baseTodayPeakRatio, nowMs);
-  });
+  // After a page refresh in browser / IDB runtime: hydrate sealed days first so Recorder only fetches incremental tail
+  return readSealedDaysFromIdb(statId, nowMs, cache).then((sealedRows) => fetchAndStitch(sealedRows));
 }
 
 export function renderEnergyTab({

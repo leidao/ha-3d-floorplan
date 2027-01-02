@@ -104,7 +104,7 @@ function formatYamlObject(val, indent = 0) {
 
 function buildZeroUploadYaml({ title, themeId, compactText, bindings }) {
   const cleanCompact = String(compactText || '')
-    .replace(/\r\n/g, '\n')
+    .replace(/\r\n?|\u2028|\u2029/g, '\n')
     .trim();
   const indentedBlock = cleanCompact
     .split('\n')
@@ -116,7 +116,7 @@ function buildZeroUploadYaml({ title, themeId, compactText, bindings }) {
     `title: ${JSON.stringify(title || '我的三维家')}`,
     `default_camera: top`,
     `theme: ${JSON.stringify(themeId || 'warm-ivory')}`,
-    `floorplan_text: |`,
+    `floorplan_text: |2`,
     indentedBlock
   ];
 
@@ -1125,7 +1125,7 @@ export async function mountStudioApp({ host, getThemeId, onBackToShowcase }) {
   undoBtn?.addEventListener('click', triggerUndo);
   redoBtn?.addEventListener('click', triggerRedo);
 
-  window.addEventListener('keydown', (e) => {
+  const handleWindowKeyDown = (e) => {
     if (!studioActive) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'TEXTAREA' || tag === 'INPUT') return;
@@ -1134,7 +1134,8 @@ export async function mountStudioApp({ host, getThemeId, onBackToShowcase }) {
       if (e.shiftKey) triggerRedo();
       else triggerUndo();
     }
-  });
+  };
+  window.addEventListener('keydown', handleWindowKeyDown);
 
   // 2D 家具操作栏
   rotateFurnBtn?.addEventListener('click', () => {
@@ -1272,6 +1273,7 @@ export async function mountStudioApp({ host, getThemeId, onBackToShowcase }) {
     destroy() {
       clearTimeout(debounceTimer);
       clearTimeout(toastTimer);
+      window.removeEventListener('keydown', handleWindowKeyDown);
       canvas2D.destroy();
       viewer?.destroy?.();
       viewer = null;

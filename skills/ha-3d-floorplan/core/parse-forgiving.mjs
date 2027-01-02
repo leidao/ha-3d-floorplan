@@ -1059,6 +1059,32 @@ function parseCompactOpeningSpec(rawTag, opType, rhs, hostRoomName, lineNo, unit
       continue;
     }
 
+    // 房间对连通简写: 主卧-客厅 / 主卧—客厅 / 主卧–客厅 / 主卧↔客厅 (排除纯数字或宽高参数)
+    const pairMatch = tok.match(/^([^,\-—–↔~～:：]+?)\s*[-—–↔~～]\s*([^,\-—–↔~～:：]+)$/);
+    if (
+      pairMatch &&
+      !/^[+-]?\d/.test(pairMatch[1].trim()) &&
+      !/^[+-]?\d/.test(pairMatch[2].trim()) &&
+      !/^(?:宽|宽度|高|高度|窗台|底高|偏|距|离|width|height|sill|offset)/i.test(pairMatch[1].trim())
+    ) {
+      const sideA = pairMatch[1].trim();
+      const sideB = pairMatch[2].trim();
+      if (/^(?:室外|外部|户外|outside)$/i.test(sideB)) {
+        op.room = sideA;
+        op._forceOutside = true;
+      } else if (/^(?:室外|外部|户外|outside)$/i.test(sideA)) {
+        op.room = sideB;
+        op._forceOutside = true;
+      } else if (sideA === hostRoomName) {
+        op._targetRoom = sideB;
+      } else if (sideB === hostRoomName) {
+        op._targetRoom = sideA;
+      } else {
+        op.between = [sideA, sideB];
+      }
+      continue;
+    }
+
     // 居中 / 靠北 / 靠南 / 靠东 / 靠西 / 靠左 / 靠右
     if (/^(?:居中|正中|中间|center)$/i.test(tok)) {
       op.align = 'center';
@@ -2820,6 +2846,14 @@ export function parseForgivingFloorplan(rawInput) {
   };
 }
 
+function sanitizeCompactInlineText(value, stripSyntaxDelimiters = false) {
+  let clean = String(value ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+  if (stripSyntaxDelimiters) {
+    clean = clean.replace(/[\[\]|]+/g, ' ');
+  }
+  return clean.replace(/\s+/g, ' ').trim();
+}
+
 /**
  * 将标准户型 JSON（或 normalized 对象）反向序列化为干净易读的 15~35 行极简中文语法。
  * @param {object} floorplan
@@ -2832,7 +2866,7 @@ export function floorplanToCompactText(floorplan) {
 
   const lines = [];
   const metaParts = [];
-  const title = floorplan.meta?.title;
+  const title = sanitizeCompactInlineText(floorplan.meta?.title, true);
   if (title && title !== 'HA 3D Floorplan') {
     metaParts.push(`标题: ${title}`);
   }
@@ -2872,6 +2906,7 @@ export function floorplanToCompactText(floorplan) {
     }
     return {
       ...r,
+      safeName: sanitizeCompactInlineText(r.name, true) || r.id || '房间',
       poly: poly || [],
       rect: rect || null
     };
@@ -2894,14 +2929,15 @@ export function floorplanToCompactText(floorplan) {
     if (rIdx > 0 && lines.length > 0) lines.push('');
 
     const finishCn = FLOOR_FINISH_TO_CN[room.floor_finish] || (room.type === 'bath' || room.type === 'kitchen' || room.type === 'balcony' ? '瓷砖' : '木地板');
-    const inferredType = inferRoomTypeFromName(room.name);
+    const inferredType = inferRoomTypeFromName(room.safeName);
     const extraType = room.type && inferredType !== room.type ? ` | 类型: ${ROOM_TYPE_TO_CN[room.type] || room.type}` : '';
     const extraSill = room.type === 'bay' && Number.isFinite(room.sill_height) && Math.abs(room.sill_height - 0.48) > 1e-3
       ? ` | 台高: ${fmtNum(room.sill_height)}`
       : '';
 
-    const defaultSlug = roomNameToSlug(room.name, rIdx + 1);
-    const tagHeader = room.id && room.id !== defaultSlug ? `[${room.name}:${room.id}]` : `[${room.name}]`;
+    const defaultSlug = roomNameToSlug(room.safeName, rIdx + 1);
+    const safeId = sanitizeCompactInlineText(room.id, true);
+    const tagHeader = safeId && safeId !== defaultSlug ? `[${room.safeName}:${safeId}]` : `[${room.safeName}]`;
 
     if (room.rect) {
       const [rx, ry, rw, rd] = room.rect;
@@ -2990,7 +3026,7 @@ function formatCompactOpeningLine(op, hostRoom, roomById, wallSegs, segById) {
   let wallText = wallDir ? `${CARDINAL_TO_CN[wallDir]}墙` : '';
   if (isDoorLike && Array.isArray(op.between) && op.between[1] !== 'outside') {
     const targetRoom = roomById.get(op.between[1]);
-    const targetName = targetRoom ? targetRoom.name : op.between[1];
+    const targetName = sanitizeCompactInlineText(targetRoom ? targetRoom.safeName || targetRoom.name : op.between[1], true);
     wallText = wallText ? `${wallText}(通${targetName})` : `通${targetName}`;
   }
   if (wallText) parts.push(wallText);
@@ -3032,7 +3068,7 @@ function formatCompactOpeningLine(op, hostRoom, roomById, wallSegs, segById) {
 }
 
 function formatCompactFurnitureToken(f) {
-  const cnName = FURNITURE_PRESET_TO_CN[f.preset] || f.preset;
+  const cnName = sanitizeCompactInlineText(FURNITURE_PRESET_TO_CN[f.preset] || f.preset, true);
   const args = [];
   const againstDir = f.against ? normalizeCardinal(String(f.against)) : null;
 

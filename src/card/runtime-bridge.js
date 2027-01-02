@@ -9,13 +9,18 @@
  *     and W2 `src/engine` (`createIdbCache`) with safe fallbacks so unit tests run cleanly in Node.
  */
 import * as EngineModule from '../engine/index.js';
-import {
-  IDB_STORES,
-  fnv1aHex,
-  formatDoubaoFixPrompt as fallbackFormatDoubaoFixPrompt
-} from '../../skills/ha-3d-floorplan/core/runtime.mjs';
+import { IDB_STORES, fnv1aHex } from '../../skills/ha-3d-floorplan/core/contracts.mjs';
 
 export { IDB_STORES, fnv1aHex };
+
+function fallbackFormatDoubaoFixPrompt(errors = []) {
+  const list = (Array.isArray(errors) ? errors : [errors])
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((e, i) => `${i + 1}. ${typeof e === 'string' ? e : e?.message || '户型格式错误'}`);
+  if (list.length === 0) list.push('1. 请检查每个房间的坐标、尺寸与门窗格式');
+  return `你生成的户型有 ${list.length} 处错误，请只输出修正后的完整极简户型代码块：\n${list.join('\n')}`;
+}
 
 export const CRASH_GUARD_STORAGE_KEY = 'ha3d:v2_crash_guard';
 export const CRASH_GUARD_WINDOW_MS = 60_000;
@@ -308,7 +313,8 @@ function normalizeToArrayBuffer(val) {
 export async function loadOrCompileInlineGlb({
   source,
   idbCache = null,
-  coreLoader = null
+  coreLoader = null,
+  previousCacheKey = null
 } = {}) {
   if (!source || (source.mode !== 'floorplan_text' && source.mode !== 'floorplan')) {
     const errList = ['内联户型配置格式无效，请确认 floorplan 为对象或 floorplan_text 为文本。'];
@@ -400,13 +406,16 @@ export async function loadOrCompileInlineGlb({
       };
     }
 
-    // Store ArrayBuffer (never Blob!) into IndexedDB `models` and prune stale `fp_v2_*` entries
+    // Store ArrayBuffer (never Blob!) into IndexedDB `models` and clean only this card's previous key
+    // (avoiding global `fp_v2_` prefix pruning that would wipe sibling cards on multi-card dashboards)
     try {
       await cache.set(IDB_STORES.MODELS, source.cacheKey, ab, {
         hash: source.hash,
         updatedAt: Date.now()
       });
-      await cache.prunePrefix?.(IDB_STORES.MODELS, 'fp_v2_', source.cacheKey);
+      if (previousCacheKey && previousCacheKey !== source.cacheKey) {
+        await cache.del?.(IDB_STORES.MODELS, previousCacheKey);
+      }
     } catch {
       // Non-fatal if browser storage is restricted
     }

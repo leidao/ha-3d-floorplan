@@ -678,8 +678,11 @@ function buildLovelaceCardYaml({ title, bindings, compactText, modelUrl, mode })
   if (mode === 'model_url' && modelUrl) {
     lines.push(`model_url: ${formatSafeYamlScalar(modelUrl)}`);
   } else if (compactText) {
-    lines.push(`floorplan_text: |`);
-    for (const ln of compactText.split('\n')) {
+    const normalizedCompact = String(compactText)
+      .replace(/\r\n?|\u2028|\u2029/g, '\n')
+      .trim();
+    lines.push(`floorplan_text: |2`);
+    for (const ln of normalizedCompact.split('\n')) {
       lines.push(`  ${ln}`);
     }
   } else if (modelUrl) {

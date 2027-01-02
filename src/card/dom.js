@@ -31,6 +31,7 @@ export function parseDeviceBinding(raw) {
       fallback: null,
       name: null,
       excludeAllOff: false,
+      isLight: false,
       quickActions: []
     };
   }
@@ -41,6 +42,7 @@ export function parseDeviceBinding(raw) {
       fallback: null,
       name: null,
       excludeAllOff: false,
+      isLight: false,
       quickActions: []
     };
   }
@@ -50,6 +52,7 @@ export function parseDeviceBinding(raw) {
       fallback: typeof raw.fallback === 'string' && raw.fallback.trim() ? raw.fallback.trim() : null,
       name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : null,
       excludeAllOff: Boolean(raw.exclude_all_off),
+      isLight: Boolean(raw.is_light),
       quickActions: Array.isArray(raw.quick_actions) ? raw.quick_actions : []
     };
   }
@@ -58,6 +61,7 @@ export function parseDeviceBinding(raw) {
     fallback: null,
     name: null,
     excludeAllOff: false,
+    isLight: false,
     quickActions: []
   };
 }
