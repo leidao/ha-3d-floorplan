@@ -1,35 +1,27 @@
-# 第 2 步：免坐标贴墙摆家具灯光 + 单房局部补丁 (`step2-furniture.md`)
+# 第 2 步：免坐标贴墙摆家具灯光与单房微调 (`step2-furniture.md`)
 
-## 1. 家具与灯光免坐标简写（0 穿墙）
-- **贴墙家具**：只填 `"preset"`, `"room"`, `"against": "N"|"S"|"E"|"W"` + 可选 `"align": "center"|"left"|"right"` / `"offset_m"`，**完全省略 `x, y`**！编译器自动扣半墙厚、踢脚线余量并处理 ±90° 旋转包围盒贴内壁、避开门洞（L 沙发/转角橱柜加 `"mirror": true` 左右翻转）。
-- **居中家具**（餐桌/茶几/地毯）：省略 `against` 和 `x, y`，只填 `{"preset": "dining_table_4", "room": "dining"}`，自动落位到房间扫描线几何内点（L 型凹房间必在室内）。
-- **灯光简写**：省略 `position`，只填 `{"room": "living", "kind": "ceiling", "name": "客厅主灯"}`（`kind`: `ceiling` 主灯 / `spot` 射灯 / `strip` 镂空灯带 / `lamp` 1.45m 落地灯），自动居中到房间内点。
+## 1. 家具与灯光免坐标写法（自动贴内壁防穿墙）
+- **极简中文语法（推荐）**：直接在对应房间下加一行即可，编译器自动扣半墙厚贴墙并避开门洞：
+  - 贴墙家具：`- 家具: 双人床(靠北墙, 居中), 通顶衣柜(靠东墙, 居中), 挂机空调(靠南墙, 偏东)`
+  - 居中家具：`- 家具: 餐桌, 茶几`（省略靠墙方位，自动落到房间内部几何中心）
+  - 灯光简写：`- 灯: 主灯(主卧主灯), 落地灯(床头灯)`（支持 `主灯`、`射灯`、`灯带`、`落地灯`）
+- **JSON 简写（兼容）**：
+  - 贴墙只填 `"preset"`, `"room"`, `"against": "N"|"S"|"E"|"W"`（可选 `"align"`、`"offset_m"`、`"mirror": true`），省略 `x, y`。
+  - 居中家具省略 `against` 和 `x, y`。灯光省略 `position`，只写 `{"room": "living", "kind": "ceiling", "name": "客厅主灯"}`。
 
 ## 2. 内置 37 款家具与家电预设速查
-- **客餐玄关**：`sofa_3seat`、`sofa_l_shape`、`coffee_table`、`tv_cabinet`、`tv_wall_cabinet`、`rug_rect`、`shoe_cabinet`、`entry_bench`、`dining_table_4`、`dining_table_6`、`chair`、`sideboard_cabinet`、`plant_potted`
-- **卧室书房**：`bed_double`、`bed_single`、`nightstand`、`wardrobe`、`wardrobe_full`（一门到顶衣柜）、`wardrobe_sliding`、`desk`、`study_bookcase`、`bay_window_cushion`、`curtain_pelmet`
-- **厨卫阳台家电**：`kitchen_counter`、`kitchen_l_counter`、`kitchen_u_counter`、`kitchen_wall_cabinet`、`kitchen_island`、`fridge`、`vanity`、`toilet`、`shower_glass`、`washer`、`washer_dryer_tower`、`ac_wall_unit`、`ac_floor_unit`、`water_heater_wall`
+- **客厅玄关**：`sofa_3seat` 三人沙发、`sofa_l_shape` L 型沙发、`coffee_table` 茶几、`tv_cabinet` 电视柜、`tv_wall_cabinet` 电视满墙柜、`rug_rect` 地毯、`shoe_cabinet` 鞋柜、`entry_bench` 换鞋凳、`plant_potted` 绿植
+- **餐厅区域**：`dining_table_4` 四人餐桌、`dining_table_6` 六人餐桌、`chair` 餐椅、`sideboard_cabinet` 餐边柜
+- **卧室书房**：`bed_double` 双人床、`bed_single` 单人床、`nightstand` 床头柜、`wardrobe` 衣柜、`wardrobe_full` 通顶衣柜、`wardrobe_sliding` 推拉衣柜、`desk` 书桌、`study_bookcase` 书柜、`bay_window_cushion` 飘窗垫、`curtain_pelmet` 窗帘盒
+- **厨房卫生间**：`kitchen_counter` 橱柜、`kitchen_l_counter` L 型橱柜、`kitchen_u_counter` U 型橱柜、`kitchen_wall_cabinet` 吊柜、`kitchen_island` 中岛台、`vanity` 浴室柜、`toilet` 马桶、`shower_glass` 淋浴房
+- **阳台与家电**：`fridge` 冰箱、`washer` 洗衣机、`washer_dryer_tower` 洗烘套装、`ac_wall_unit` 挂机空调、`ac_floor_unit` 柜机空调、`water_heater_wall` 燃气热水器
 
-## 3. 铁律：改单个房间必须用 `patch-floorplan.mjs`！
-**严禁重写整份 `floorplan.json` 导致漏掉其他房间！** 用 `room_furniture` / `room_lights` 只替换指定房间，其余房间 100% 保留，并一键重编译刷新浏览器预览：
+## 3. 铁律：改单个房间不要重写整份文件
+- 中文 `home.txt` 只改目标房间段落，再跑 `compile.mjs --auto-fix --open-preview`。
+- JSON 文件必须用 `patch-floorplan.mjs` 打单房补丁，避免漏掉其他房间：
 ```bash
 node skills/ha-3d-floorplan/scripts/patch-floorplan.mjs floorplan.json \
-  --patch-json '{
-    "room_furniture": {
-      "master": [
-        { "preset": "bed_double", "against": "N", "align": "center" },
-        { "preset": "nightstand", "against": "N", "align": "left", "offset_m": 0.1 },
-        { "preset": "wardrobe_full", "against": "E", "align": "center" },
-        { "preset": "ac_wall_unit", "against": "S", "align": "right" }
-      ]
-    },
-    "room_lights": {
-      "master": [
-        { "kind": "ceiling", "name": "主卧主灯" },
-        { "kind": "lamp", "name": "床头落地灯" }
-      ]
-    }
-  }' \
+  --patch-json '{"room_furniture":{"master":[{"preset":"bed_double","against":"N"},{"preset":"wardrobe_full","against":"E"}]},"room_lights":{"master":[{"kind":"ceiling","name":"主卧主灯"}]}}' \
   --compile --auto-fix --out-dir ./build --stem my-home --open-preview
 ```
-> 亦支持按 `id` 增改 `rooms`/`openings`/`furniture`/`lights`，或用 `remove_ids`、`remove_rooms` 自动级联清理孤儿门窗家具。
+> 亦支持按 `id` 增改，或用 `remove_ids`、`remove_rooms` 自动级联清理关联门窗家具。
