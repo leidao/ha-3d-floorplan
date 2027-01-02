@@ -1,6 +1,6 @@
 /**
- * Stage 0 Contract Barrel for `@floorplan-core`.
- * W1 replaces the stub implementations below with full zero-Node isomorphic modules.
+ * `@floorplan-core` 统一同构纯 JS 导出入口（覆盖运行时内联编译核 + 豆包工作台双向编辑与实体匹配工具）。
+ * 零外部依赖，浏览器与服务端通用。
  */
 export {
   CORE_SCHEMA_VERSION,
@@ -9,43 +9,64 @@ export {
   fnv1aHex
 } from './contracts.mjs';
 
-export function parseForgivingFloorplan(rawInput) {
-  throw new Error('Stage 0 stub: implemented by W1 in core/parse-forgiving.mjs');
-}
+export * from './alias-map.mjs';
+export * from './geometry-2d.mjs';
+export * from './furniture-presets.mjs';
 
-export function formatDoubaoFixPrompt(errors = []) {
-  const list = (errors || []).slice(0, 3).map((e, i) => `${i + 1}. ${typeof e === 'string' ? e : (e.message || e.code || '格式错误')}`);
-  return `你生成的户型有 ${list.length} 处错误，请只输出修正后的完整户型代码块，不要写任何解释：\n${list.join('\n')}`;
-}
+export {
+  parseForgivingFloorplan,
+  formatDoubaoFixPrompt,
+  floorplanToCompactText,
+  sanitizeFloorplanText
+} from './parse-forgiving.mjs';
 
-export function floorplanToCompactText(floorplan) {
-  throw new Error('Stage 0 stub: implemented by W1 in core/parse-forgiving.mjs');
-}
+export {
+  FORBIDDEN_PROTO_KEYS,
+  MAX_NESTING_DEPTH,
+  guardRawTextInput,
+  validateRuntimeGuard
+} from './validate-runtime-guard.mjs';
 
-export function validateRuntimeGuard(floorplan) {
-  throw new Error('Stage 0 stub: implemented by W1 in core/validate-runtime-guard.mjs');
-}
+export {
+  MAX_INPUT_BYTES,
+  MAX_JSON_DEPTH,
+  MAX_DIAGNOSTICS,
+  VALID_ROOM_TYPES,
+  VALID_FLOOR_FINISHES,
+  FURNITURE_DEFAULTS,
+  AGAINST_ROT_MAP,
+  FACING_ROT_MAP,
+  parseCardinalWall,
+  precheckRawJsonInput,
+  formatConciseErrors,
+  validateFloorplanCore
+} from './validate-core.mjs';
 
-export function validateFloorplanCore(input, opts) {
-  throw new Error('Stage 0 stub: implemented by W1 in core/validate-core.mjs');
-}
+export {
+  MAX_EXTERIOR_FACADES,
+  hexToLinearRgba,
+  assignExteriorFacades,
+  buildHa3dHomeMetadata,
+  compileFloorplanToGlbBytes,
+  compileRawToGlb
+} from './compile-glb-core.mjs';
 
-export function compileFloorplanToGlbBytes(normalizedFloorplan, opts) {
-  throw new Error('Stage 0 stub: implemented by W1 in core/compile-glb-core.mjs');
-}
+export {
+  assertNoPrototypeKeys,
+  parseSafeJsonCore,
+  applyFloorplanPatch,
+  patchFloorplanCore
+} from './patch-core.mjs';
 
-export function compileRawToGlb(rawInput, opts) {
-  throw new Error('Stage 0 stub: implemented by W1 in core/compile-glb-core.mjs');
-}
+export {
+  escapeXml,
+  renderSvgCore
+} from './render-svg-core.mjs';
 
-export function patchFloorplanCore(floorplan, patch) {
-  throw new Error('Stage 0 stub: implemented by W1 in core/patch-core.mjs');
-}
-
-export function renderSvgCore(normalizedFloorplan, opts) {
-  throw new Error('Stage 0 stub: implemented by W1 in core/render-svg-core.mjs');
-}
-
-export function matchEntitiesCore(rawEntities, floorplan) {
-  throw new Error('Stage 0 stub: implemented by W1 in core/match-entities-core.mjs');
-}
+export {
+  escapeMarkdownCell,
+  analyzeHaEntities,
+  generateBindingsDraft,
+  formatSafeYamlScalar,
+  matchEntitiesCore
+} from './match-entities-core.mjs';

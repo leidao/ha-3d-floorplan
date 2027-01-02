@@ -1,5 +1,5 @@
 /**
- * ha-3d-floorplan v2.0 共享契约常量与纯 JS 哈希工具（零 node:* / Buffer / three 依赖）
+ * ha-3d-floorplan v2.0 共享契约常量与纯 JS 哈希工具（零 Node 内置模块 / 零三方库依赖）
  *
  * 坐标系铁律（与 geometry-2d.mjs 完全一致，严禁反向）：
  *   - +X 向东 (E)，-X 向西 (W)
