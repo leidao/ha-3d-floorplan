@@ -179,17 +179,42 @@ export function pointInPolyXZ(x, z, poly) {
 }
 
 /**
- * Rasterize the 512x512 RGBA heightfield (R) + room ID (G) texture once on model load.
+ * Rasterize the RGBA heightfield (R) + room ID (G) DataTexture once on model load,
+ * or instantly hydrate from a cached `Uint8Array` (`n * n * 4` RGBA or `n * n` R-height buffer).
+ *
+ * @param {import('three').Object3D} root
+ * @param {object} metadata
+ * @param {number | { resolution?: number, cachedUint8Array?: Uint8Array | null }} [resolution=512]
+ * @param {Uint8Array | { cachedUint8Array?: Uint8Array | null, cachedData?: Uint8Array | null } | null} [cachedOrOpts=null]
  */
-export function bakeFieldDataTexture(root, metadata, resolution = 512) {
+export function bakeFieldDataTexture(root, metadata, resolution = 512, cachedOrOpts = null) {
+  let n = 512;
+  let cachedBytes = null;
+
+  if (typeof resolution === 'object' && resolution !== null) {
+    if (Number.isFinite(resolution.resolution) && resolution.resolution >= 8) {
+      n = Math.round(resolution.resolution);
+    }
+    cachedBytes = resolution.cachedUint8Array || resolution.cachedData || null;
+  } else {
+    if (Number.isFinite(resolution) && resolution >= 8) {
+      n = Math.round(resolution);
+    }
+    if (cachedOrOpts instanceof Uint8Array) {
+      cachedBytes = cachedOrOpts;
+    } else if (cachedOrOpts && typeof cachedOrOpts === 'object') {
+      cachedBytes = cachedOrOpts.cachedUint8Array || cachedOrOpts.cachedData || null;
+    }
+  }
+
   const rooms = Array.isArray(metadata?.rooms) ? metadata.rooms.slice(0, MAX_ROOMS) : [];
 
   // Derive bounds with 0.5m padding around model/rooms
-  const box = new Box3().setFromObject(root);
-  let minX = box.isEmpty() ? -1 : box.min.x;
-  let minZ = box.isEmpty() ? -1 : box.min.z;
-  let maxX = box.isEmpty() ? 15 : box.max.x;
-  let maxZ = box.isEmpty() ? 15 : box.max.z;
+  const box = root ? new Box3().setFromObject(root) : new Box3();
+  let minX = box.isEmpty() ? Infinity : box.min.x;
+  let minZ = box.isEmpty() ? Infinity : box.min.z;
+  let maxX = box.isEmpty() ? -Infinity : box.max.x;
+  let maxZ = box.isEmpty() ? -Infinity : box.max.z;
   let rawMaxY = box.isEmpty() ? 2.8 : Math.max(2.0, box.max.y);
 
   if (metadata?.bounds?.min && metadata?.bounds?.max) {
@@ -205,6 +230,14 @@ export function bakeFieldDataTexture(root, metadata, resolution = 512) {
       if (rx > maxX) maxX = rx;
       if (rz > maxZ) maxZ = rz;
     }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX) || minX > maxX) {
+    minX = -1;
+    maxX = 15;
+  }
+  if (!Number.isFinite(minZ) || !Number.isFinite(maxZ) || minZ > maxZ) {
+    minZ = -1;
+    maxZ = 15;
   }
 
   const pad = Number.isFinite(metadata?.fieldPadding) ? metadata.fieldPadding : 0.5;
@@ -223,86 +256,103 @@ export function bakeFieldDataTexture(root, metadata, resolution = 512) {
     ? metadata.heightScaleMax
     : Math.max(2.5, baseWallH * 1.138392857);
 
-  const n = resolution;
-  const heightBuf = new Uint8Array(n * n);
-  const rgba = new Uint8Array(n * n * 4);
-  const vertex = new Vector3();
+  let rgba;
+  let usedCache = false;
 
-  let hasStandardGroups = false;
-  root.traverse((obj) => {
-    if (ALLOWED_OCCLUDER_GROUPS.has(obj.name) || FORBIDDEN_OCCLUDER_GROUPS.has(obj.name)) {
-      hasStandardGroups = true;
+  if (cachedBytes instanceof Uint8Array && cachedBytes.length === n * n * 4) {
+    // Fast path 1: Full pre-baked RGBA height + room-ID buffer reused directly from IndexedDB
+    rgba = new Uint8Array(cachedBytes);
+    usedCache = true;
+  } else {
+    let heightBuf;
+    if (cachedBytes instanceof Uint8Array && cachedBytes.length === n * n) {
+      // Fast path 2: Pre-baked single-channel height buffer reused without triangle traversal
+      heightBuf = cachedBytes;
+      usedCache = true;
+    } else {
+      heightBuf = new Uint8Array(n * n);
+      const vertex = new Vector3();
+
+      let hasStandardGroups = false;
+      if (root && typeof root.traverse === 'function') {
+        root.traverse((obj) => {
+          if (ALLOWED_OCCLUDER_GROUPS.has(obj.name) || FORBIDDEN_OCCLUDER_GROUPS.has(obj.name)) {
+            hasStandardGroups = true;
+          }
+        });
+
+        root.updateMatrixWorld(true);
+        root.traverse((obj) => {
+          if (!isHeightfieldOccluderMesh(obj, hasStandardGroups)) return;
+
+          const pos = obj.geometry.attributes.position;
+          const idx = obj.geometry.index;
+          if (!pos) return;
+
+          const v = new Float32Array(3 * pos.count);
+          for (let j = 0; j < pos.count; j++) {
+            vertex.fromBufferAttribute(pos, j).applyMatrix4(obj.matrixWorld);
+            v[3 * j] = ((vertex.x - lowerX) / spanX) * n - 0.5;
+            v[3 * j + 1] = ((vertex.z - lowerZ) / spanZ) * n - 0.5;
+            v[3 * j + 2] = (vertex.y / uMaxHeight) * 255;
+          }
+
+          const len = idx ? idx.count : pos.count;
+          for (let j = 0; j < len; j += 3) {
+            const a = 3 * (idx ? idx.getX(j) : j);
+            const b = 3 * (idx ? idx.getX(j + 1) : j + 1);
+            const c = 3 * (idx ? idx.getX(j + 2) : j + 2);
+            const ax = v[a], az = v[a + 1], ay = v[a + 2];
+            const bx = v[b], bz = v[b + 1];
+            const cx = v[c], cz = v[c + 1];
+            const x1 = bx - ax, z1 = bz - az;
+            const x2 = cx - ax, z2 = cz - az;
+            const det = x1 * z2 - z1 * x2;
+            if (Math.abs(det) < 0.0001) continue;
+
+            const minPx = Math.max(0, Math.ceil(Math.min(ax, bx, cx)));
+            const maxPx = Math.min(n - 1, Math.floor(Math.max(ax, bx, cx)));
+            const minPz = Math.max(0, Math.ceil(Math.min(az, bz, cz)));
+            const maxPz = Math.min(n - 1, Math.floor(Math.max(az, bz, cz)));
+
+            for (let pz = minPz; pz <= maxPz; pz++) {
+              for (let px = minPx; px <= maxPx; px++) {
+                const u = ((px - ax) * z2 - (pz - az) * x2) / det;
+                const t = ((pz - az) * x1 - (px - ax) * z1) / det;
+                if (u < -0.0001 || t < -0.0001 || u + t > 1.0001) continue;
+                const yVal = ay + (v[b + 2] - ay) * u + (v[c + 2] - ay) * t;
+                if (yVal > 0) {
+                  const clamped = Math.min(255, Math.max(0, Math.round(yVal)));
+                  const slot = pz * n + px;
+                  if (clamped > heightBuf[slot]) heightBuf[slot] = clamped;
+                }
+              }
+            }
+          }
+        });
+      }
     }
-  });
 
-  root.updateMatrixWorld(true);
-  root.traverse((obj) => {
-    if (!isHeightfieldOccluderMesh(obj, hasStandardGroups)) return;
-
-    const pos = obj.geometry.attributes.position;
-    const idx = obj.geometry.index;
-    if (!pos) return;
-
-    const v = new Float32Array(3 * pos.count);
-    for (let j = 0; j < pos.count; j++) {
-      vertex.fromBufferAttribute(pos, j).applyMatrix4(obj.matrixWorld);
-      v[3 * j] = ((vertex.x - lowerX) / spanX) * n - 0.5;
-      v[3 * j + 1] = ((vertex.z - lowerZ) / spanZ) * n - 0.5;
-      v[3 * j + 2] = (vertex.y / uMaxHeight) * 255;
-    }
-
-    const len = idx ? idx.count : pos.count;
-    for (let j = 0; j < len; j += 3) {
-      const a = 3 * (idx ? idx.getX(j) : j);
-      const b = 3 * (idx ? idx.getX(j + 1) : j + 1);
-      const c = 3 * (idx ? idx.getX(j + 2) : j + 2);
-      const ax = v[a], az = v[a + 1], ay = v[a + 2];
-      const bx = v[b], bz = v[b + 1];
-      const cx = v[c], cz = v[c + 1];
-      const x1 = bx - ax, z1 = bz - az;
-      const x2 = cx - ax, z2 = cz - az;
-      const det = x1 * z2 - z1 * x2;
-      if (Math.abs(det) < 0.0001) continue;
-
-      const minPx = Math.max(0, Math.ceil(Math.min(ax, bx, cx)));
-      const maxPx = Math.min(n - 1, Math.floor(Math.max(ax, bx, cx)));
-      const minPz = Math.max(0, Math.ceil(Math.min(az, bz, cz)));
-      const maxPz = Math.min(n - 1, Math.floor(Math.max(az, bz, cz)));
-
-      for (let pz = minPz; pz <= maxPz; pz++) {
-        for (let px = minPx; px <= maxPx; px++) {
-          const u = ((px - ax) * z2 - (pz - az) * x2) / det;
-          const t = ((pz - az) * x1 - (px - ax) * z1) / det;
-          if (u < -0.0001 || t < -0.0001 || u + t > 1.0001) continue;
-          const yVal = ay + (v[b + 2] - ay) * u + (v[c + 2] - ay) * t;
-          if (yVal > 0) {
-            const clamped = Math.min(255, Math.max(0, Math.round(yVal)));
-            const slot = pz * n + px;
-            if (clamped > heightBuf[slot]) heightBuf[slot] = clamped;
+    rgba = new Uint8Array(n * n * 4);
+    // Fill RGBA: R = height, G = roomId (1..rooms.length), B = height, A = 255
+    for (let pz = 0; pz < n; pz++) {
+      const wz = lowerZ + ((pz + 0.5) / n) * spanZ;
+      for (let px = 0; px < n; px++) {
+        const wx = lowerX + ((px + 0.5) / n) * spanX;
+        let roomId = 0;
+        for (let r = 0; r < rooms.length; r++) {
+          if (pointInPolyXZ(wx, wz, rooms[r].polygon)) {
+            roomId = r + 1;
+            break;
           }
         }
+        const slot = pz * n + px;
+        const base4 = slot * 4;
+        rgba[base4] = heightBuf[slot];
+        rgba[base4 + 1] = roomId;
+        rgba[base4 + 2] = heightBuf[slot];
+        rgba[base4 + 3] = 255;
       }
-    }
-  });
-
-  // Fill RGBA: R = height, G = roomId (1..rooms.length), B = height, A = 255
-  for (let pz = 0; pz < n; pz++) {
-    const wz = lowerZ + ((pz + 0.5) / n) * spanZ;
-    for (let px = 0; px < n; px++) {
-      const wx = lowerX + ((px + 0.5) / n) * spanX;
-      let roomId = 0;
-      for (let r = 0; r < rooms.length; r++) {
-        if (pointInPolyXZ(wx, wz, rooms[r].polygon)) {
-          roomId = r + 1;
-          break;
-        }
-      }
-      const slot = pz * n + px;
-      const base4 = slot * 4;
-      rgba[base4] = heightBuf[slot];
-      rgba[base4 + 1] = roomId;
-      rgba[base4 + 2] = heightBuf[slot];
-      rgba[base4 + 3] = 255;
     }
   }
 
@@ -316,6 +366,8 @@ export function bakeFieldDataTexture(root, metadata, resolution = 512) {
 
   return {
     texture,
+    data: rgba,
+    cached: usedCache,
     resolution: n,
     boundsLower: new Vector3(lowerX, 0, lowerZ),
     boundsSize: new Vector3(spanX, uMaxHeight, spanZ),

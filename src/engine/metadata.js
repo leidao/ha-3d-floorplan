@@ -28,7 +28,7 @@ export function validateRuntimeMetadata(meta) {
     };
   }
 
-  if (meta.schemaVersion !== '1.0') {
+  if (meta.schemaVersion !== '1.0' && meta.schemaVersion !== '2.0') {
     return {
       valid: false,
       reason: `不支持的 ha3dHome 元数据版本 (${String(meta.schemaVersion)})，已降级为标准暖色预览模式。`

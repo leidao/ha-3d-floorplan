@@ -12,6 +12,16 @@ export {
   MAX_ROOMS
 } from './field-baker.js';
 export { createCurtainsController } from './curtains.js';
+export { createAirflowController } from './airflow.js';
+export { mergeStaticMeshes } from './batch-static.js';
+export {
+  createIdbCache,
+  isValidGlbBuffer,
+  IDB_STORES,
+  MAX_IDB_CACHE_BYTES,
+  GLB_MAGIC_LE,
+  GLB_MIN_VALID_BYTES
+} from './idb-cache.js';
 export {
   verifyThreeShaderAnchors,
   resolveMicroMaterialProfile,
